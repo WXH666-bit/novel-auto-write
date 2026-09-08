@@ -463,13 +463,16 @@ def _new_canon_item(project: Any, revision: Any, change: Mapping[str, Any], vers
 
 
 def _commit_canon_changes(
-    session: Session, project: Any, revision: Any, changes: list[dict[str, Any]], version: int
+    session: Session, project: Any, revision: Any, changes: list[dict[str, Any]], version: int,
+    *, affected_ids: set[str] | None = None,
 ) -> list[Any]:
 
     created: list[Any] = []
     for change in changes:
         action = str(change.get("action") or "create").lower()
         old = _canon_item_for_change(session, project.id, change)
+        if old is not None and affected_ids is not None:
+            affected_ids.add(str(old.id))
         if action in {"delete", "remove", "retract"}:
             if old is not None:
                 old.status = "superseded"
@@ -482,6 +485,8 @@ def _commit_canon_changes(
             item.superseded_by_id = None
         session.add(item)
         session.flush()
+        if affected_ids is not None:
+            affected_ids.add(str(item.id))
         if old is not None:
             old.superseded_by_id = item.id
         created.append(item)
@@ -633,7 +638,10 @@ def accept_review(
         chapter.status = "confirmed"
         chapter.confirmed_at = utcnow()
         assign(project, "current_chapter_id", chapter.id)
-        created = _commit_canon_changes(session, project, revision, changes, next_version)
+        index_canon_ids: set[str] = set()
+        created = _commit_canon_changes(
+            session, project, revision, changes, next_version, affected_ids=index_canon_ids,
+        )
         bundle.status = "force_accepted" if serious else "accepted"
         bundle.force_accept_reason = reason or None
         bundle.resolved_at = utcnow()
@@ -757,6 +765,8 @@ def accept_review(
             db_engine=session.get_bind(),
             owner_id=search_owner_id,
             project_id=search_project_id,
+            chapter_ids=[chapter.id],
+            canon_ids=sorted(index_canon_ids),
         )
     except Exception:
         # The accepted chapter/canon transaction is authoritative.  Search is

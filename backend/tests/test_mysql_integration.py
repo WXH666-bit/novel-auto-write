@@ -12,7 +12,7 @@ import os
 from collections.abc import Iterator
 
 import pytest
-from sqlalchemy import inspect, text
+from sqlalchemy import inspect, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
@@ -139,6 +139,23 @@ def _new_project(
     if accepted:
         chapter.accepted_revision_id = revision.id
     return project, chapter
+
+
+def test_mysql_incremental_index_keeps_unrelated_documents(mysql_session: Session) -> None:
+    owner = _new_user(mysql_session, "incremental@example.test")
+    project, chapter = _new_project(mysql_session, owner, "索引更新", "已确认正文")
+    canon = models.CanonItem(project_id=project.id, key="固定规则", value_text="不变", status="confirmed")
+    mysql_session.add(canon)
+    mysql_session.commit()
+    rebuild_search_index(db_engine=mysql_session.get_bind(), project_id=project.id)
+    original_id = mysql_session.scalar(select(models.SearchDocument.id).where(models.SearchDocument.source_id == canon.id))
+    chapter.title = "新的标题"
+    mysql_session.commit()
+    rebuild_search_index(db_engine=mysql_session.get_bind(), owner_id=owner.id, project_id=project.id,
+                         chapter_ids=[chapter.id], canon_ids=[])
+    mysql_session.expire_all()
+    assert mysql_session.scalar(select(models.SearchDocument.id).where(models.SearchDocument.source_id == canon.id)) == original_id
+    assert mysql_session.scalar(select(models.SearchDocument.title).where(models.SearchDocument.source_id == chapter.id)) == "新的标题"
 
 
 def test_mysql_empty_database_migrates_to_head(mysql_engine: Engine) -> None:

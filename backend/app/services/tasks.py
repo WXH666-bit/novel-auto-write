@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -13,6 +14,7 @@ from sqlalchemy.orm import Session, aliased
 from .common import utcnow
 
 TERMINAL_JOB_STATES = {"completed", "failed", "cancelled", "awaiting_review"}
+logger = logging.getLogger(__name__)
 
 
 class DurableTaskRunner:
@@ -99,9 +101,7 @@ class DurableTaskRunner:
                 exists(
                     select(AgentRun.id).where(
                         AgentRun.id == Job.resource_id,
-                        AgentRun.status.in_(
-                            ("running", "calling_model", "awaiting_model")
-                        ),
+                        AgentRun.status.in_(("running", "calling_model", "awaiting_model")),
                     )
                 ),
             )
@@ -186,18 +186,18 @@ class DurableTaskRunner:
             if now - last_recovery >= self.recovery_interval_seconds:
                 try:
                     self.recover_interrupted()
-                except Exception:
+                except Exception as exc:
                     # A transient database outage must not permanently kill
                     # the dispatcher thread; the next interval retries it.
-                    pass
+                    logger.warning("Task recovery failed", extra={"error_type": type(exc).__name__})
                 last_recovery = now
             try:
                 self.run_once()
-            except Exception:
+            except Exception as exc:
                 # Candidate inspection is best-effort.  Individual workflow
                 # services own their failure state and the next poll can
                 # safely retry after a transient connection error.
-                pass
+                logger.warning("Task dispatch failed", extra={"error_type": type(exc).__name__})
             self._stop.wait(0.5)
 
     def _candidates(self, session: Session) -> list[Any]:
@@ -297,6 +297,15 @@ class DurableTaskRunner:
         try:
             with self.session_factory() as session:
                 self._dispatch(session, job_id)
+        except Exception as exc:
+            logger.error(
+                "Task worker failed",
+                extra={
+                    "job_id": job_id,
+                    "project_id": project_id,
+                    "error_type": type(exc).__name__,
+                },
+            )
         finally:
             with self._lock:
                 self._running_jobs.discard(job_id)

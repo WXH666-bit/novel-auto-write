@@ -237,6 +237,8 @@ def rebuild_search_index(
     *,
     owner_id: str | None = None,
     project_id: str | None = None,
+    chapter_ids: list[str] | None = None,
+    canon_ids: list[str] | None = None,
 ) -> None:
     """Compatibility wrapper for the dialect-specific search service."""
 
@@ -247,6 +249,8 @@ def rebuild_search_index(
         engine=db_engine,
         owner_id=owner_id,
         project_id=project_id,
+        chapter_ids=chapter_ids,
+        canon_ids=canon_ids,
     )
 
 

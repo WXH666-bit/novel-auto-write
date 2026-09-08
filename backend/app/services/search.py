@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import and_, delete, or_, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -87,6 +87,8 @@ def rebuild_search_index(
     engine: Engine | None = None,
     owner_id: str | None = None,
     project_id: str | None = None,
+    chapter_ids: list[str] | None = None,
+    canon_ids: list[str] | None = None,
 ) -> None:
     """Rebuild derived search rows, optionally for one tenant or project."""
 
@@ -99,7 +101,9 @@ def rebuild_search_index(
     if session is None:
         session = SessionLocal(bind=active_engine)
     assert session is not None
-    ensure_search_schema(active_engine)
+    # Startup/full repair owns schema creation. Incremental writes never run DDL.
+    if chapter_ids is None and canon_ids is None:
+        ensure_search_schema(active_engine)
 
     project_stmt = select(Project)
     if owner_id is not None:
@@ -118,12 +122,26 @@ def rebuild_search_index(
         if active_engine.dialect.name == "sqlite":
             with active_engine.begin() as connection:
                 for pid in project_ids:
-                    connection.exec_driver_sql("DELETE FROM chapter_fts WHERE project_id = ?", (pid,))
-                    connection.exec_driver_sql("DELETE FROM canon_fts WHERE project_id = ?", (pid,))
+                    for table, column, ids in (
+                        ("chapter_fts", "chapter_id", chapter_ids),
+                        ("canon_fts", "canon_item_id", canon_ids),
+                    ):
+                        if ids == []:
+                            continue
+                        clause = (
+                            ""
+                            if ids is None
+                            else f" AND {column} IN ({','.join('?' for _ in ids)})"
+                        )
+                        connection.exec_driver_sql(
+                            f"DELETE FROM {table} WHERE project_id = ?{clause}",
+                            (pid, *(ids or [])),
+                        )
                 rows = session.execute(
                     select(Chapter, ChapterRevision)
                     .join(ChapterRevision, ChapterRevision.id == Chapter.accepted_revision_id)
                     .where(Chapter.project_id.in_(project_ids))
+                    .where(Chapter.id.in_(chapter_ids) if chapter_ids is not None else True)
                 ).all()
                 for chapter, revision in rows:
                     connection.exec_driver_sql(
@@ -143,6 +161,7 @@ def rebuild_search_index(
                     select(CanonItem).where(
                         CanonItem.project_id.in_(project_ids),
                         CanonItem.status.in_(("confirmed", "active", "已确认")),
+                        CanonItem.id.in_(canon_ids) if canon_ids is not None else True,
                     )
                 ).all()
                 for item in canon_rows:
@@ -160,11 +179,28 @@ def rebuild_search_index(
                     )
             return
 
-        session.execute(delete(SearchDocument).where(SearchDocument.project_id.in_(project_ids)))
+        session.execute(
+            delete(SearchDocument).where(
+                SearchDocument.project_id.in_(project_ids),
+                or_(
+                    and_(
+                        SearchDocument.source_type == "chapter",
+                        SearchDocument.source_id.in_(chapter_ids)
+                        if chapter_ids is not None
+                        else True,
+                    ),
+                    and_(
+                        SearchDocument.source_type == "canon",
+                        SearchDocument.source_id.in_(canon_ids) if canon_ids is not None else True,
+                    ),
+                ),
+            )
+        )
         chapter_rows = session.execute(
             select(Chapter, ChapterRevision)
             .join(ChapterRevision, ChapterRevision.id == Chapter.accepted_revision_id)
             .where(Chapter.project_id.in_(project_ids))
+            .where(Chapter.id.in_(chapter_ids) if chapter_ids is not None else True)
         ).all()
         for chapter, revision in chapter_rows:
             session.add(
@@ -182,6 +218,7 @@ def rebuild_search_index(
             select(CanonItem).where(
                 CanonItem.project_id.in_(project_ids),
                 CanonItem.status.in_(("confirmed", "active", "已确认")),
+                CanonItem.id.in_(canon_ids) if canon_ids is not None else True,
             )
         ).all()
         for item in canon_rows:
@@ -213,17 +250,11 @@ def purge_project_search(session: Session, *, owner_id: str, project_id: str) ->
     active_engine = session.get_bind()
     if active_engine.dialect.name == "sqlite":
         session.execute(
-            text(
-                "DELETE FROM chapter_fts "
-                "WHERE owner_id = :owner_id AND project_id = :project_id"
-            ),
+            text("DELETE FROM chapter_fts WHERE owner_id = :owner_id AND project_id = :project_id"),
             {"owner_id": owner_id, "project_id": project_id},
         )
         session.execute(
-            text(
-                "DELETE FROM canon_fts "
-                "WHERE owner_id = :owner_id AND project_id = :project_id"
-            ),
+            text("DELETE FROM canon_fts WHERE owner_id = :owner_id AND project_id = :project_id"),
             {"owner_id": owner_id, "project_id": project_id},
         )
         return

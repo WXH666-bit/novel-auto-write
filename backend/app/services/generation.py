@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import threading
 import time
 import uuid
@@ -58,6 +59,7 @@ WORKFLOW_STAGES = (
 )
 MAX_REVISION_ROUNDS = 2
 MAX_BATCH_CHAPTERS = 10
+logger = logging.getLogger(__name__)
 BATCH_METADATA_KEY = "batch"
 
 
@@ -150,8 +152,7 @@ def _batch_idempotency_key(batch: Mapping[str, Any], chapter_index: int) -> str:
     """Build a deterministic child key within the Job/Run 255-char limit."""
 
     raw = (
-        f"{batch['root_idempotency_key']}::batch:{batch['batch_id']}"
-        f"::chapter:{int(chapter_index)}"
+        f"{batch['root_idempotency_key']}::batch:{batch['batch_id']}::chapter:{int(chapter_index)}"
     )
     if len(raw) <= 255:
         return raw
@@ -328,9 +329,7 @@ def _batch_provider_values(run: Any) -> tuple[str, str, dict[str, Any]]:
     if not isinstance(provider_snapshot, Mapping):
         provider_snapshot = {}
     provider_id = str(
-        getattr(run, "provider_profile_id", None)
-        or provider_snapshot.get("provider_id")
-        or ""
+        getattr(run, "provider_profile_id", None) or provider_snapshot.get("provider_id") or ""
     ).strip()
     protocol = str(
         getattr(run, "provider_protocol", None) or provider_snapshot.get("protocol") or ""
@@ -354,11 +353,7 @@ def get_next_batch_run(session: Session, run_or_id: Any) -> Any | None:
 
     from ..models import GenerationRun
 
-    run = (
-        session.get(GenerationRun, str(run_or_id))
-        if isinstance(run_or_id, str)
-        else run_or_id
-    )
+    run = session.get(GenerationRun, str(run_or_id)) if isinstance(run_or_id, str) else run_or_id
     if run is None:
         return None
     batch = batch_metadata(run)
@@ -423,9 +418,7 @@ def _create_next_batch_rows(
     previous_params = read_json(getattr(run, "model_params", None), {}) or {}
     if not isinstance(previous_params, Mapping):
         previous_params = {}
-    child_params = {
-        key: _clone_json(value, value) for key, value in previous_params.items()
-    }
+    child_params = {key: _clone_json(value, value) for key, value in previous_params.items()}
     child_params.update(
         {
             "provider_id": provider_id,
@@ -544,10 +537,12 @@ def queue_next_batch_run(session: Session, project: Any, run: Any) -> Any | None
         # savepoint above has removed this worker's chapter/run/job attempt;
         # return the winner instead of surfacing a duplicate-run failure.
         existing = session.scalar(
-            select(GenerationRun).where(
+            select(GenerationRun)
+            .where(
                 GenerationRun.project_id == project.id,
                 GenerationRun.idempotency_key == child_key,
-            ).with_for_update()
+            )
+            .with_for_update()
         )
         if existing is None:
             raise
@@ -568,19 +563,13 @@ def reconcile_batch_next_run(session: Session, run_or_id: Any) -> Any | None:
 
     from ..models import GenerationRun, Project, ReviewBundle
 
-    run = (
-        session.get(GenerationRun, str(run_or_id))
-        if isinstance(run_or_id, str)
-        else run_or_id
-    )
+    run = session.get(GenerationRun, str(run_or_id)) if isinstance(run_or_id, str) else run_or_id
     if run is None or getattr(run, "status", None) != "completed":
         return None
     batch = batch_metadata(run)
     if batch is None:
         return None
-    bundle = session.scalar(
-        select(ReviewBundle).where(ReviewBundle.generation_run_id == run.id)
-    )
+    bundle = session.scalar(select(ReviewBundle).where(ReviewBundle.generation_run_id == run.id))
     if bundle is None or bundle.status not in {"accepted", "force_accepted"}:
         return None
     # Serialize repair attempts on the same project before checking and
@@ -710,11 +699,7 @@ def create_generation_run(session: Session, project: Any, request: Any) -> RunCr
         old_request = read_json(getattr(existing, "input_snapshot", None), {}) or {}
         # Only compare meaningful inputs.  The key itself is intentionally not a
         # secret and may appear in an audit response.
-        comparable = {
-            k: v
-            for k, v in values.items()
-            if k != "idempotency_key" and v is not None
-        }
+        comparable = {k: v for k, v in values.items() if k != "idempotency_key" and v is not None}
         # The durable snapshot also contains derived fields (chapter id and
         # context metadata).  Compare only keys supplied by this retry request.
         old_comparable = {k: old_request.get(k) for k in comparable}
@@ -855,9 +840,7 @@ def retry_rejected_generation(
     )
     if bundle is None:
         return None
-    project = session.scalar(
-        select(Project).where(Project.id == run.project_id).with_for_update()
-    )
+    project = session.scalar(select(Project).where(Project.id == run.project_id).with_for_update())
     if project is None:
         raise RunNotFound("项目不存在")
     old_key = str(getattr(run, "idempotency_key", None) or run.id)
@@ -1010,9 +993,7 @@ def _claim_run(session: Session, run: Any) -> str | None:
     # Background acceleration and the durable dispatcher may race.  Locking
     # the project row makes the sibling-lease check atomic on MySQL; SQLite's
     # write transaction provides the same one-project-at-a-time invariant.
-    session.scalar(
-        select(Project.id).where(Project.id == run.project_id).with_for_update()
-    )
+    session.scalar(select(Project.id).where(Project.id == run.project_id).with_for_update())
     # Requests from the pre-2.1 API do not carry ``destination``.  Preserve
     # their synchronous review hand-off: they may run beside derived-memory
     # analysis because acceptance still detects a changed memory epoch.  The
@@ -1361,6 +1342,47 @@ def _local_audit(
     return issues
 
 
+def _record_generation_failure(
+    session: Session,
+    run_id: str,
+    lease_owner: str | None,
+    *,
+    state: str,
+    message: str,
+) -> Any | None:
+    """Recover the transaction before reading ORM rows after a failed flush."""
+    from ..models import Chapter, GenerationRun
+
+    session.rollback()
+    run = session.scalar(
+        select(GenerationRun)
+        .where(GenerationRun.id == run_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if run is None:
+        logger.info("Generation removed during execution", extra={"run_id": run_id})
+        return None
+    if run.status in {"completed", "cancelled", "awaiting_review"}:
+        return run
+    job = _job_for_run(session, run)
+    if job is not None and job.lease_owner != lease_owner:
+        # A recovery worker or cancellation now owns this job.
+        return run
+    run.status = state
+    run.error = message
+    if job is not None:
+        job.state = state
+        job.last_error = message
+        job.lease_owner = None
+        job.lease_expires_at = None
+    chapter = session.get(Chapter, run.chapter_id) if run.chapter_id else None
+    if chapter is not None and not chapter.accepted_revision_id:
+        chapter.status = "failed"
+    session.commit()
+    return run
+
+
 def execute_generation(session: Session, run_id: str) -> Any:
     """Resume a run from its durable stage and stop at an immutable review bundle."""
 
@@ -1389,14 +1411,8 @@ def execute_generation(session: Session, run_id: str) -> Any:
     # batches must still pause their automatically queued child chapters after
     # acceptance, because those children depend on the preceding new canon.
     strict_memory_gate = bool(request.get("destination"))
-    rebuild_gate_enabled = bool(
-        strict_memory_gate or request_batch.get("parent_run_id")
-    )
-    if (
-        rebuild_gate_enabled
-        and auto_summary
-        and bool(getattr(project, "needs_rebuild", False))
-    ):
+    rebuild_gate_enabled = bool(strict_memory_gate or request_batch.get("parent_run_id"))
+    if rebuild_gate_enabled and auto_summary and bool(getattr(project, "needs_rebuild", False)):
         message = "旧章修改后的连续性记忆尚未重建，任务已暂停"
         assign(run, "status", "needs_retry")
         assign(run, "error", message)
@@ -1408,9 +1424,7 @@ def execute_generation(session: Session, run_id: str) -> Any:
             assign(job, "lease_expires_at", None)
         session.commit()
         return run
-    if strict_memory_gate and auto_summary and not bool(
-        request.get("skip_memory_once", False)
-    ):
+    if strict_memory_gate and auto_summary and not bool(request.get("skip_memory_once", False)):
         blocking_chapter_id = session.scalar(
             select(Chapter.id)
             .where(
@@ -1817,29 +1831,36 @@ def execute_generation(session: Session, run_id: str) -> Any:
         _release_run(session, run, lease_owner)
         return run
     except ProviderError as exc:
-        assign(run, "status", "needs_retry" if exc.uncertain or exc.retryable else "failed")
-        assign(run, "stage", getattr(run, "stage", "unknown"))
-        assign(run, "error", str(exc))
-        job = _job_for_run(session, run)
-        if job is not None:
-            assign(job, "state", getattr(run, "status", "needs_retry"))
-            assign(job, "last_error", str(exc))
-        if chapter is not None:
-            chapter.status = "failed"
-        session.commit()
-        _release_run(session, run, lease_owner)
-        return run
+        return _record_generation_failure(
+            session,
+            run_id,
+            lease_owner,
+            state="needs_retry" if exc.uncertain or exc.retryable else "failed",
+            message=str(exc),
+        )
     except Exception as exc:
-        assign(run, "status", "failed")
-        assign(run, "error", str(exc))
-        job = _job_for_run(session, run)
-        if job is not None:
-            assign(job, "state", "failed")
-            assign(job, "last_error", str(exc))
-        if chapter is not None:
-            chapter.status = "failed"
-        session.commit()
-        _release_run(session, run, lease_owner)
+        logger.error(
+            "Generation failed", extra={"run_id": run_id, "error_type": type(exc).__name__}
+        )
+        try:
+            recovered = _record_generation_failure(
+                session,
+                run_id,
+                lease_owner,
+                state="failed",
+                message="生成未完成，请重试",
+            )
+            if recovered is None:
+                return None
+        except Exception as recovery_error:
+            session.rollback()
+            logger.error(
+                "Could not persist generation failure",
+                extra={
+                    "run_id": run_id,
+                    "error_type": type(recovery_error).__name__,
+                },
+            )
         raise
 
 
@@ -1853,20 +1874,20 @@ def recover_incomplete_runs(session: Session, *, owner_id: str | None = None) ->
     from ..models import GenerationRun, Job, Project
 
     statement = select(GenerationRun).where(
-            GenerationRun.status.in_(
-                {
-                    "running",
-                    "queued",
-                    "preparing_context",
-                    "planning",
-                    "drafting",
-                    "extracting",
-                    "auditing",
-                    "revising",
-                    "committing",
-                }
-            )
+        GenerationRun.status.in_(
+            {
+                "running",
+                "queued",
+                "preparing_context",
+                "planning",
+                "drafting",
+                "extracting",
+                "auditing",
+                "revising",
+                "committing",
+            }
         )
+    )
     if owner_id is not None:
         statement = statement.join(Project, Project.id == GenerationRun.project_id).where(
             Project.owner_id == owner_id

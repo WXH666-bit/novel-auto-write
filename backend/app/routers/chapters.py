@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -132,17 +132,34 @@ def _stale_chapter_reviews(db: Session, project: Project, chapter: Chapter) -> i
     )
 
 
-def _invalidate_after_edit(db: Session, project: Project, chapter: Chapter) -> dict[str, int]:
+def _invalidate_after_edit(
+    db: Session,
+    project: Project,
+    chapter: Chapter,
+    *,
+    previous_sort_order: int | None = None,
+    prose_changed: bool = True,
+) -> dict[str, int | list[str]]:
     """Mark all downstream derived memory as stale after a confirmed edit."""
 
+    first_order = (
+        min(chapter.sort_order, previous_sort_order)
+        if previous_sort_order is not None
+        else chapter.sort_order
+    )
+    first_number = (
+        0
+        if previous_sort_order is not None and previous_sort_order != chapter.sort_order
+        else chapter.chapter_number
+    )
     impacted_chapters = db.scalars(
         select(Chapter).where(
             Chapter.project_id == project.id,
             or_(
-                Chapter.sort_order > chapter.sort_order,
+                Chapter.sort_order > first_order,
                 and_(
-                    Chapter.sort_order == chapter.sort_order,
-                    Chapter.chapter_number > chapter.chapter_number,
+                    Chapter.sort_order == first_order,
+                    Chapter.chapter_number > first_number,
                 ),
             ),
         )
@@ -209,9 +226,15 @@ def _invalidate_after_edit(db: Session, project: Project, chapter: Chapter) -> d
         .execution_options(synchronize_session=False)
     )
     db.refresh(project, attribute_names=["needs_rebuild", "memory_epoch"])
-    chapter.status = "needs_review"
-    chapter.confirmed_at = None
-    return {"chapters": len(impacted_chapters), "canon_items": len(affected_canon)}
+    if prose_changed:
+        chapter.status = "needs_review"
+        chapter.confirmed_at = None
+    return {
+        "chapters": len(impacted_chapters),
+        "canon_items": len(affected_canon),
+        "chapter_ids": list(impacted_ids),
+        "canon_ids": [item.id for item in affected_canon],
+    }
 
 
 @router.get("/projects/{project_id}/chapters", response_model=list[ChapterRead])
@@ -219,14 +242,33 @@ def list_chapters(
     project_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    include_content: bool = True,
 ) -> list[ChapterRead]:
     require_project(db, project_id, current_user)
-    chapters = db.scalars(
-        select(Chapter)
+    rows = db.execute(
+        select(
+            Chapter, ChapterRevision if include_content else func.length(ChapterRevision.content)
+        )
+        .outerjoin(
+            ChapterRevision,
+            and_(
+                ChapterRevision.id == Chapter.current_revision_id,
+                ChapterRevision.chapter_id == Chapter.id,
+            ),
+        )
         .where(Chapter.project_id == project_id)
         .order_by(Chapter.sort_order, Chapter.chapter_number)
     ).all()
-    return [chapter_payload(chapter) for chapter in chapters]
+    result = []
+    for chapter, revision_or_length in rows:
+        data = ChapterRead.model_validate(chapter)
+        if include_content and revision_or_length is not None:
+            data.current_revision = ChapterRevisionRead.model_validate(revision_or_length)
+            data.word_count = len(revision_or_length.content)
+        elif not include_content:
+            data.word_count = revision_or_length or 0
+        result.append(data)
+    return result
 
 
 @router.post(
@@ -303,22 +345,82 @@ def update_chapter(
     chapter = require_chapter(db, chapter_id, current_user)
     project = require_project(db, chapter.project_id, current_user)
     values = payload.model_dump(exclude_unset=True)
+    expected_revision = values.pop("expected_revision_id", None)
+    has_expected_revision = "expected_revision_id" in payload.model_fields_set
+    base_revision_id = chapter.current_revision_id
+    if has_expected_revision and expected_revision != base_revision_id:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "revision_conflict",
+                "message": "稿纸已产生新版本，草稿未覆盖服务器内容，请刷新并核对后再保存",
+            },
+        )
     content = values.pop("content", None)
     source_type = values.pop("source_type", None) or "manual"
     is_generated = bool(values.pop("is_generated", False))
     was_confirmed = _is_confirmed(chapter)
+    current_revision = db.get(ChapterRevision, base_revision_id) if base_revision_id else None
+    content_changed = content is not None and (
+        current_revision is None or current_revision.content != content
+    )
+    previous_sort_order = chapter.sort_order
+    order_changed = "sort_order" in values and values["sort_order"] != previous_sort_order
+    # Older editor clients include a draft status on every save. An identical
+    # body must not undo an explicit confirmation.
+    if content is not None and not content_changed and was_confirmed:
+        values.pop("status", None)
+    if content_changed or order_changed:
+        if was_confirmed or order_changed:
+            _stale_review_bundles(db, project, error="章节修改使生成上下文失效")
+        else:
+            _stale_chapter_reviews(db, project, chapter)
+    # Bundle -> project -> chapter matches review acceptance's lock order.
+    # A real UPDATE also serializes SQLite, where FOR UPDATE is ignored.
+    db.execute(
+        update(Project)
+        .where(Project.id == project.id)
+        .values(
+            memory_epoch=Project.memory_epoch,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    claimed = db.execute(
+        update(Chapter)
+        .where(
+            Chapter.id == chapter.id,
+            Chapter.current_revision_id == base_revision_id,
+        )
+        .values(current_revision_id=base_revision_id)
+        .execution_options(synchronize_session=False)
+    )
+    if claimed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "revision_conflict",
+                "message": "稿纸已产生新版本，请核对后再保存",
+            },
+        )
+    # Use a locking/current read on MySQL as well: a plain refresh can still
+    # observe the older repeatable-read snapshot after a concurrent confirm.
+    chapter = db.scalar(
+        select(Chapter)
+        .where(Chapter.id == chapter_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    db.expire(chapter, ["revisions"])
+    was_confirmed = _is_confirmed(chapter)
+    if content is not None and not content_changed and was_confirmed:
+        values.pop("status", None)
+    previous_sort_order = chapter.sort_order
+    order_changed = "sort_order" in values and values["sort_order"] != previous_sort_order
     before = {key: getattr(chapter, key) for key in values}
     for key, value in values.items():
         setattr(chapter, key, value)
-    if content is not None:
-        if was_confirmed:
-            _stale_review_bundles(
-                db,
-                project,
-                error="旧章修改使生成上下文失效",
-            )
-        else:
-            _stale_chapter_reviews(db, project, chapter)
+    if content_changed:
         revision = _new_revision(
             chapter,
             ChapterRevisionCreate(
@@ -330,8 +432,18 @@ def update_chapter(
         db.add(revision)
         db.flush()
         chapter.current_revision_id = revision.id
-        if was_confirmed:
-            _invalidate_after_edit(db, project, chapter)
+    index_chapters = [chapter.id] if {"title", "summary"}.intersection(values) else []
+    index_canon = []
+    if (content_changed and was_confirmed) or order_changed:
+        invalidation = _invalidate_after_edit(
+            db,
+            project,
+            chapter,
+            previous_sort_order=previous_sort_order,
+            prose_changed=content_changed and was_confirmed,
+        )
+        index_chapters = invalidation["chapter_ids"]
+        index_canon = invalidation["canon_ids"]
     chapter.updated_at = utcnow()
     db.add(
         AuditLog(
@@ -346,12 +458,14 @@ def update_chapter(
     )
     db.commit()
     db.refresh(chapter)
-    if content is not None or {"title", "summary", "status"}.intersection(values):
+    if index_chapters or index_canon:
         try:
             rebuild_search_index(
                 db_engine=db.get_bind(),
                 owner_id=current_user.id,
                 project_id=project.id,
+                chapter_ids=index_chapters,
+                canon_ids=index_canon,
             )
         except Exception:
             pass
@@ -420,13 +534,16 @@ def create_revision(
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail="修订编号冲突，请重试") from exc
-    # FTS is derived state; rebuild after the revision transaction succeeds.
+    # Draft-only revisions do not affect accepted search content.
     try:
-        rebuild_search_index(
-            db_engine=db.get_bind(),
-            owner_id=current_user.id,
-            project_id=project.id,
-        )
+        if was_confirmed:
+            rebuild_search_index(
+                db_engine=db.get_bind(),
+                owner_id=current_user.id,
+                project_id=project.id,
+                chapter_ids=invalidation["chapter_ids"],
+                canon_ids=invalidation["canon_ids"],
+            )
     except Exception:
         # A later startup can rebuild the index.  Never undo an accepted
         # revision because a derived search index was temporarily unavailable.
@@ -440,9 +557,18 @@ def list_revisions(
     chapter_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=200),
 ) -> list[ChapterRevisionRead]:
     chapter = require_chapter(db, chapter_id, current_user)
-    return [ChapterRevisionRead.model_validate(revision) for revision in chapter.revisions]
+    revisions = db.scalars(
+        select(ChapterRevision)
+        .where(ChapterRevision.chapter_id == chapter.id)
+        .order_by(ChapterRevision.revision_number)
+        .offset(offset)
+        .limit(limit)
+    ).all()
+    return [ChapterRevisionRead.model_validate(revision) for revision in revisions]
 
 
 @router.get("/chapters/{chapter_id}/revisions/{revision_id}", response_model=ChapterRevisionRead)
@@ -469,9 +595,18 @@ def confirm_chapter(
     chapter_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    expected_revision_id: str | None = None,
 ) -> ChapterRead:
     chapter = require_chapter(db, chapter_id, current_user)
     project = require_project(db, chapter.project_id, current_user)
+    db.execute(
+        update(Project)
+        .where(Project.id == project.id)
+        .values(
+            memory_epoch=Project.memory_epoch,
+        )
+        .execution_options(synchronize_session=False)
+    )
     project = db.scalar(
         select(Project)
         .where(Project.id == project.id)
@@ -486,6 +621,15 @@ def confirm_chapter(
     )
     if project is None or chapter is None:  # pragma: no cover - guarded tenant lookup
         raise HTTPException(status_code=404, detail="章节不存在")
+    if expected_revision_id is not None and chapter.current_revision_id != expected_revision_id:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "revision_conflict",
+                "message": "稿纸已产生新版本，请刷新后再完成本章",
+            },
+        )
     if not chapter.current_revision_id:
         raise HTTPException(status_code=422, detail="章节还没有可确认的修订")
     current_revision = db.get(ChapterRevision, chapter.current_revision_id)
@@ -504,9 +648,7 @@ def confirm_chapter(
         )
     )
     if unresolved_bundle is not None or (
-        current_revision is not None
-        and current_revision.is_generated
-        and accepted_bundle is None
+        current_revision is not None and current_revision.is_generated and accepted_bundle is None
     ):
         raise HTTPException(
             status_code=409,
@@ -538,6 +680,8 @@ def confirm_chapter(
             db_engine=db.get_bind(),
             owner_id=current_user.id,
             project_id=project.id,
+            chapter_ids=[chapter.id],
+            canon_ids=[],
         )
     except Exception:
         # Search is derived state and is rebuilt again on startup.
@@ -556,16 +700,12 @@ def complete_chapter(
     """Confirm stable prose, then enqueue derived memory when enabled."""
 
     request = payload or CompleteChapterPayload()
-    before = require_chapter(db, chapter_id, current_user)
-    if request.expected_revision_id and before.current_revision_id != request.expected_revision_id:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "revision_conflict",
-                "message": "稿纸已产生新版本，请刷新后再完成本章",
-            },
-        )
-    confirmed = confirm_chapter(chapter_id, current_user, db)
+    confirmed = confirm_chapter(
+        chapter_id,
+        current_user,
+        db,
+        expected_revision_id=request.expected_revision_id,
+    )
     chapter = require_chapter(db, chapter_id, current_user)
     project = require_project(db, chapter.project_id, current_user)
     auto_summary = bool(getattr(current_user, "auto_summary_enabled", True))
@@ -591,9 +731,7 @@ def complete_chapter(
                 .where(
                     Chapter.project_id == project.id,
                     Chapter.id != chapter.id,
-                    Chapter.status.in_(
-                        ("confirmed", "accepted", "published", "committed")
-                    ),
+                    Chapter.status.in_(("confirmed", "accepted", "published", "committed")),
                     Chapter.summary_status != "current",
                 )
                 .order_by(Chapter.sort_order, Chapter.chapter_number)

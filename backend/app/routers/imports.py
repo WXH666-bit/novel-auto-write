@@ -189,6 +189,8 @@ def import_commit(
             db_engine=db.get_bind(),
             owner_id=current_user.id,
             project_id=project.id,
+            chapter_ids=[chapter.id for chapter in created],
+            canon_ids=[],
         )
     except Exception:
         pass

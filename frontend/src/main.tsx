@@ -15,7 +15,9 @@ const queryClient = new QueryClient({
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>
-      <App />
+      <React.Suspense fallback={<p role="status" style={{ padding: 32 }}>正在打开写作室…</p>}>
+        <App />
+      </React.Suspense>
     </QueryClientProvider>
   </React.StrictMode>,
 )

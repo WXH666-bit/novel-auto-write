@@ -190,6 +190,7 @@ class ChapterCreate(BaseModel):
 
 
 class ChapterUpdate(BaseModel):
+    expected_revision_id: str | None = None
     title: str | None = Field(default=None, min_length=1, max_length=255)
     summary: str | None = None
     content: str | None = None
@@ -241,6 +242,7 @@ class ChapterRead(ORMModel):
     created_at: datetime
     updated_at: datetime
     current_revision: ChapterRevisionRead | None = None
+    word_count: int = 0
 
 
 class CanonItemCreate(BaseModel):

@@ -948,6 +948,12 @@ export async function mockStoryApi(
       }
     }
 
+    if (path.startsWith("/chapters/") && parts.length === 2 && method === "GET") {
+      for (const data of dataByProject.values()) {
+        const chapter = data.chapters.find((item) => item.id === parts[1]);
+        if (chapter) { await json(route, clone(chapter)); return; }
+      }
+    }
     if (path.startsWith("/chapters/") && method === "PATCH") {
       const chapterId = parts[1];
       for (const data of dataByProject.values()) {
@@ -956,7 +962,9 @@ export async function mockStoryApi(
       }
     }
     if (path.startsWith("/chapters/") && parts[2] === "complete" && method === "POST") {
-      await json(route, { chapter: { id: parts[1], status: "confirmed" }, memory_run: null, auto_summary_enabled: true });
+      const chapter = [...dataByProject.values()].flatMap((data) => data.chapters).find((item) => item.id === parts[1]);
+      if (chapter) chapter.status = "confirmed";
+      await json(route, { chapter, memory_run: null, auto_summary_enabled: true });
       return;
     }
     if (path.startsWith("/media/") && method === "DELETE") {

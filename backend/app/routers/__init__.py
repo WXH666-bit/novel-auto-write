@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import HTTPException
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from ..models import CanonItem, Chapter, ChapterRevision, GenerationRun, Project, ReviewBundle, User
 from ..schemas import ChapterRead, ChapterRevisionRead
@@ -71,19 +71,16 @@ def require_review(db: Session, bundle_id: str, user: User | str) -> ReviewBundl
 
 
 def chapter_payload(chapter: Chapter) -> ChapterRead:
-    current: ChapterRevision | None = None
-    if chapter.current_revision_id:
-        current = next(
-            (
-                revision
-                for revision in chapter.revisions
-                if revision.id == chapter.current_revision_id
-            ),
-            None,
-        )
+    session = object_session(chapter)
+    current = (
+        session.get(ChapterRevision, chapter.current_revision_id)
+        if session is not None and chapter.current_revision_id
+        else None
+    )
     data = ChapterRead.model_validate(chapter)
-    if current is not None:
+    if current is not None and current.chapter_id == chapter.id:
         data.current_revision = ChapterRevisionRead.model_validate(current)
+        data.word_count = len(current.content)
     return data
 
 

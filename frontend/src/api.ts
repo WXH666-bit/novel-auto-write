@@ -482,11 +482,19 @@ export async function deleteProject(projectId: string): Promise<void> {
   });
 }
 
-export async function getChapters(projectId: string): Promise<Chapter[]> {
-  const payload = await apiRequest<unknown>(`/projects/${projectId}/chapters`);
+export async function getChapters(projectId: string, includeContent = true): Promise<Chapter[]> {
+  const payload = await apiRequest<unknown>(`/projects/${projectId}/chapters${includeContent ? "" : "?include_content=false"}`);
   const result = unwrap<unknown>(payload, ["chapters", "items"]);
   const chapters = Array.isArray(result) ? result : [];
-  return chapters.map(normalizeChapter).sort((a, b) => a.number - b.number);
+  return chapters.map((row) => {
+    const chapter = normalizeChapter(row);
+    if (!includeContent) delete chapter.content;
+    return chapter;
+  });
+}
+
+export async function getChapter(chapterId: string): Promise<Chapter> {
+  return normalizeChapter(await apiRequest<unknown>(`/chapters/${chapterId}`));
 }
 
 export async function createChapter(
@@ -523,7 +531,7 @@ export async function createChapter(
 
 export async function updateChapter(
   chapterId: string,
-  input: Partial<Chapter>,
+  input: Partial<Chapter> & { expected_revision_id?: string | null },
 ): Promise<Chapter> {
   const payload = await apiRequest<unknown>(`/chapters/${chapterId}`, {
     method: "PATCH",

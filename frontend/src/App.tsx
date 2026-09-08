@@ -4,11 +4,16 @@ import {
   useMemo,
   useRef,
   useState,
+  lazy,
+  Suspense,
   type ReactNode,
   type RefObject,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ChapterWriteQueue } from "./chapter-write-queue";
+import { acknowledgeLocalDraft, discardLocalDraft, readLocalDraft, writeLocalDraft, type LocalDraft } from "./local-drafts";
+const DraftRecoveryDialog = lazy(() => import("./DraftRecoveryDialog"));
 import {
   Archive,
   ArrowLeft,
@@ -75,6 +80,7 @@ import {
   editReviewDraft,
   getCanon,
   getChapters,
+  getChapter,
   getProviders,
   getCurrentUser,
   getAccountPreferences,
@@ -112,8 +118,8 @@ import AuthScreen, {
   getAuthViewFromPath,
 } from "./AuthScreen";
 import InkLandscape, { InkInteractionLayer } from "./InkLandscape";
-import NewProjectWizard from "./NewProjectWizard";
-import StoryStudio from "./StoryStudio";
+const NewProjectWizard = lazy(() => import("./NewProjectWizard"));
+const StoryStudio = lazy(() => import("./StoryStudio"));
 import MobileWorkshopTabs from "./MobileWorkshopTabs";
 import {
   CONTEXT_LENGTH_PRESETS,
@@ -356,6 +362,13 @@ function Workspace({
   } | null>(null);
   const [job, setJob] = useState<GenerationJob | null>(null);
   const [draftById, setDraftById] = useState<Record<string, string>>({});
+  const draftByIdRef = useRef(draftById);
+  draftByIdRef.current = draftById;
+  const restoredDrafts = useRef(new Set<string>());
+  const unresolvedDrafts = useRef(new Set<string>());
+  const [draftRecovery, setDraftRecovery] = useState<{ server: Chapter; draft: LocalDraft } | null>(null);
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [saveState, setSaveState] = useState<
     "saved" | "saving" | "dirty" | "error"
   >("saved");
@@ -388,6 +401,9 @@ function Workspace({
   const generationFormRef = useRef(generationForm);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const chapterWrites = useRef(new ChapterWriteQueue());
+  const draftBaseRevisions = useRef(new Map<string, string | null>());
+  const completingChapter = useRef(false);
   const generationSettingsTimer = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
@@ -430,6 +446,11 @@ function Workspace({
       setActiveChapterId("");
       setJob(null);
       setDraftById({});
+      chapterWrites.current = new ChapterWriteQueue();
+      draftBaseRevisions.current.clear();
+      restoredDrafts.current.clear();
+      unresolvedDrafts.current.clear();
+      setDraftRecovery(null);
       setReview(null);
       setMemoryRun(null);
       setImportPreviewData(null);
@@ -458,6 +479,7 @@ function Workspace({
       if (generationSettingsTimer.current) {
         clearTimeout(generationSettingsTimer.current);
       }
+      if (draftTimer.current) clearTimeout(draftTimer.current);
       pendingGenerationSettings.current = null;
     },
     [],
@@ -478,7 +500,7 @@ function Workspace({
     projects.find((project) => project.id === activeProjectId) ?? null;
   const chaptersQuery = useQuery({
     queryKey: ["chapters", activeProjectId],
-    queryFn: () => getChapters(activeProjectId),
+    queryFn: () => getChapters(activeProjectId, false),
     enabled: Boolean(activeProjectId),
   });
   const chapters = chaptersQuery.data ?? [];
@@ -511,13 +533,65 @@ function Workspace({
     queryFn: getProviders,
   });
   const providers = providerQuery.data ?? [];
-  const activeChapter =
+  const selectedChapter =
     chapters.find((chapter) => chapter.id === activeChapterId) ??
     chapters[0] ??
     null;
+  const chapterQuery = useQuery({
+    queryKey: ["chapters", activeProjectId, "detail", selectedChapter?.id],
+    queryFn: () => getChapter(selectedChapter!.id),
+    enabled: Boolean(selectedChapter?.id) && (view === "studio" || view === "desk"),
+  });
+  const activeChapter = selectedChapter
+    ? (selectedChapter.content !== undefined ? selectedChapter : chapterQuery.data ?? null)
+    : null;
   const activeContent = activeChapter
     ? (draftById[activeChapter.id] ?? activeChapter.content ?? "")
     : "";
+  useEffect(() => {
+    if ((view !== "studio" && view !== "desk") || !activeChapter || restoredDrafts.current.has(activeChapter.id)) return;
+    restoredDrafts.current.add(activeChapter.id);
+    const draft = readLocalDraft(session.user.id, activeChapter.project_id, activeChapter.id);
+    if (!draft) return;
+    if (draft.content === activeChapter.content) {
+      discardLocalDraft(session.user.id, activeChapter.project_id, activeChapter.id);
+      return;
+    }
+    draftBaseRevisions.current.set(activeChapter.id, draft.baseRevision);
+    unresolvedDrafts.current.add(activeChapter.id);
+    setDraftById((current) => ({ ...current, [activeChapter.id]: draft.content }));
+    setSaveState("dirty");
+    setDraftRecovery({ server: activeChapter, draft });
+    setRecoveryOpen(true);
+  }, [activeChapter, session.user.id, view]);
+
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (Object.keys(draftByIdRef.current).length) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, []);
+
+  const showDraftConflict = async (chapter: Chapter, content: string) => {
+    unresolvedDrafts.current.add(chapter.id);
+    if (draftTimer.current) clearTimeout(draftTimer.current);
+    const draft = readLocalDraft(session.user.id, chapter.project_id, chapter.id) || {
+      content, baseRevision: chapter.revision_id || null, updatedAt: new Date().toISOString(),
+    };
+    try {
+      const server = await getChapter(chapter.id);
+      setDraftRecovery({ server, draft });
+      setRecoveryOpen(true);
+    } catch {
+      setDraftRecovery({ server: chapter, draft });
+      setRecoveryOpen(false);
+      setToast({ tone: "warning", message: "暂时无法读取服务器稿件，本机草稿已保留。请稍后核对。" });
+    }
+  };
   const reviewChapter =
     (review
       ? chapters.find((chapter) => chapter.id === review.chapter_id)
@@ -678,7 +752,7 @@ function Workspace({
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
-        if (activeChapter) saveDraft(activeChapter, activeContent);
+        void saveCurrentDraft();
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -822,15 +896,29 @@ function Workspace({
   }, [activeProjectId]);
 
   const saveMutation = useMutation({
-    mutationFn: ({ id, content }: { id: string; content: string }) =>
-      updateChapter(id, {
-        content,
-        word_count: content.length,
-        status: "review",
-      }),
+    mutationFn: ({ chapter, content }: { chapter: Chapter; content: string }) =>
+      chapterWrites.current.enqueue(
+        chapter.id,
+        draftBaseRevisions.current.has(chapter.id)
+          ? draftBaseRevisions.current.get(chapter.id)!
+          : chapter.revision_id || null,
+        (expectedRevision) => updateChapter(chapter.id, {
+          content,
+          expected_revision_id: expectedRevision,
+        }),
+      ),
     onSuccess: (saved) => {
+      acknowledgeLocalDraft(session.user.id, saved.project_id, saved.id, saved.content || "", saved.revision_id || null);
+      setDraftById((current) => {
+        if (current[saved.id] !== saved.content) return current;
+        const next = { ...current };
+        delete next[saved.id];
+        return next;
+      });
+      if (!readLocalDraft(session.user.id, saved.project_id, saved.id)) draftBaseRevisions.current.delete(saved.id);
+      queryClient.setQueryData(["chapters", saved.project_id, "detail", saved.id], saved);
       queryClient.setQueryData<Chapter[]>(
-        ["chapters", activeProjectId],
+        ["chapters", saved.project_id],
         (current) =>
           (current || []).map((chapter) =>
             chapter.id === saved.id
@@ -843,41 +931,75 @@ function Workspace({
           ),
       );
       void queryClient.invalidateQueries({ queryKey: ["projects"] });
-      setSaveState("saved");
+      setSaveState(draftByIdRef.current[saved.id] !== undefined && draftByIdRef.current[saved.id] !== saved.content ? "dirty" : "saved");
     },
-    onError: () => {
+    onError: (error, { chapter, content }) => {
       setSaveState("error");
+      if (apiErrorCode(error) === "revision_conflict") void showDraftConflict(chapter, content);
       setToast({
         tone: "warning",
-        message: "服务器暂不可用，草稿仍保留在本机内存；稍后可重试保存。",
+        message: `${error instanceof Error ? error.message : "保存失败"}。草稿仍保留在本机内存。`,
       });
     },
   });
 
   const finishChapter = async (analyze: boolean) => {
-    if (!activeChapter || completionBusy) return;
+    if (!activeChapter || completingChapter.current) return;
+    if (unresolvedDrafts.current.has(activeChapter.id)) {
+      void showDraftConflict(activeChapter, activeContent);
+      return;
+    }
+    completingChapter.current = true;
+    if (draftTimer.current) {
+      clearTimeout(draftTimer.current);
+      draftTimer.current = null;
+    }
     setCompletionBusy(true);
     try {
-      const saved = await saveMutation.mutateAsync({
-        id: activeChapter.id,
-        content: activeContent,
-      });
-      const result = await completeChapter(activeChapter.id, {
-        expected_revision_id: saved.revision_id || activeChapter.revision_id,
-        analyze,
-      });
-      queryClient.setQueryData<Chapter[]>(["chapters", activeProjectId], (current) =>
-        (current || []).map((item) => item.id === result.chapter.id ? result.chapter : item),
+      const chapter = activeChapter;
+      let memory: MemoryRun | null | undefined;
+      const saved = await chapterWrites.current.enqueue(
+        chapter.id,
+        draftBaseRevisions.current.has(chapter.id)
+          ? draftBaseRevisions.current.get(chapter.id)!
+          : chapter.revision_id || null,
+        async (expectedRevision, acknowledge) => {
+          const draft = await updateChapter(chapter.id, {
+            content: activeContent, expected_revision_id: expectedRevision,
+          });
+          acknowledge(draft);
+          acknowledgeLocalDraft(session.user.id, chapter.project_id, chapter.id, activeContent, draft.revision_id || null);
+          // Publish the save even if memory scheduling or completion fails.
+          queryClient.setQueryData<Chapter[]>(["chapters", chapter.project_id], (current) =>
+            (current || []).map((item) => item.id === draft.id ? draft : item),
+          );
+          const result = await completeChapter(chapter.id, {
+            expected_revision_id: draft.revision_id, analyze,
+          });
+          memory = result.memory_run;
+          return result.chapter;
+        },
       );
-      if (result.memory_run) setMemoryRun(result.memory_run);
-      await invalidateProjectMemory(activeProjectId);
+      queryClient.setQueryData<Chapter[]>(["chapters", chapter.project_id], (current) =>
+        (current || []).map((item) => item.id === saved.id ? saved : item),
+      );
+      if (memory) setMemoryRun(memory);
+      queryClient.setQueryData(["chapters", saved.project_id, "detail", saved.id], saved);
+      setDraftById((current) => {
+        if (current[saved.id] !== activeContent) return current;
+        const next = { ...current }; delete next[saved.id]; return next;
+      });
+      setSaveState("saved");
+      await invalidateProjectMemory(chapter.project_id);
       setToast({
         tone: "success",
-        message: analyze && result.memory_run ? "本章已完成，故事摘要正在整理。" : "本章已完成；本次跳过自动整理。",
+        message: analyze && memory ? "本章已完成，故事摘要正在整理。" : "本章已完成；本次跳过自动整理。",
       });
     } catch (error) {
+      if (apiErrorCode(error) === "revision_conflict") void showDraftConflict(activeChapter, activeContent);
       setToast({ tone: "warning", message: error instanceof Error ? error.message : "完成本章失败，请稍后重试。" });
     } finally {
+      completingChapter.current = false;
       setCompletionBusy(false);
     }
   };
@@ -912,6 +1034,10 @@ function Workspace({
 
   const saveDraft = useCallback(
     (chapter: Chapter, content: string) => {
+      if (unresolvedDrafts.current.has(chapter.id)) {
+        void showDraftConflict(chapter, content);
+        return;
+      }
       setSaveState("saving");
       setDraftById((current) => ({ ...current, [chapter.id]: content }));
       if (
@@ -921,7 +1047,7 @@ function Workspace({
       ) {
         reviewDraftMutation.mutate({ reviewId: review.id, content });
       } else {
-        saveMutation.mutate({ id: chapter.id, content });
+        saveMutation.mutate({ chapter, content });
       }
     },
     [review, reviewDraftMutation, saveMutation],
@@ -929,13 +1055,75 @@ function Workspace({
 
   const handleContentChange = (content: string) => {
     if (!activeChapter) return;
+    if (!draftBaseRevisions.current.has(activeChapter.id)) {
+      draftBaseRevisions.current.set(activeChapter.id, activeChapter.revision_id || null);
+    }
     setDraftById((current) => ({ ...current, [activeChapter.id]: content }));
+    const persisted = writeLocalDraft(session.user.id, activeChapter.project_id, activeChapter.id, {
+      content, baseRevision: draftBaseRevisions.current.get(activeChapter.id)!, updatedAt: new Date().toISOString(),
+    });
+    if (!persisted) setToast({ tone: "warning", message: "浏览器无法保存本机草稿，请保持页面打开并尽快保存到服务器。" });
     setSaveState("dirty");
     if (draftTimer.current) clearTimeout(draftTimer.current);
+    if (unresolvedDrafts.current.has(activeChapter.id)) return;
     draftTimer.current = setTimeout(
       () => saveDraft(activeChapter, content),
       1200,
     );
+  };
+
+  const saveCurrentDraft = useCallback(async () => {
+    if (activeChapter) { saveDraft(activeChapter, activeContent); return; }
+    if (!selectedChapter) {
+      setToast({ tone: "info", message: "当前没有可保存的稿纸。请先新建小说或章节。" });
+      return;
+    }
+    try {
+      // A command from the library explicitly requests this chapter's prose.
+      const chapter = await getChapter(selectedChapter.id);
+      if (readLocalDraft(session.user.id, chapter.project_id, chapter.id)) {
+        await showDraftConflict(chapter, chapter.content || "");
+      } else {
+        saveDraft(chapter, chapter.content || "");
+      }
+    } catch (error) {
+      setToast({ tone: "warning", message: error instanceof Error ? error.message : "正文加载失败，请稍后再保存。" });
+    }
+  }, [activeChapter, activeContent, selectedChapter, saveDraft, session.user.id]);
+
+  const resolveDraft = async (content: string | null) => {
+    if (!draftRecovery || recoveryBusy) return;
+    setRecoveryBusy(true);
+    try {
+      const server = await getChapter(draftRecovery.server.id);
+      if (server.revision_id !== draftRecovery.server.revision_id) {
+        setDraftRecovery({ ...draftRecovery, server });
+        setToast({ tone: "warning", message: "服务器稿件再次变化，请核对更新后的正文再保存。" });
+        return;
+      }
+      await chapterWrites.current.reset(server.id);
+      if (content === null) {
+        discardLocalDraft(session.user.id, server.project_id, server.id);
+        draftBaseRevisions.current.delete(server.id);
+        setDraftById((current) => { const next = { ...current }; delete next[server.id]; return next; });
+        queryClient.setQueryData(["chapters", server.project_id, "detail", server.id], server);
+        queryClient.setQueryData<Chapter[]>(["chapters", server.project_id], (current) =>
+          (current || []).map((item) => item.id === server.id ? server : item));
+      } else {
+        draftBaseRevisions.current.set(server.id, server.revision_id || null);
+        setDraftById((current) => ({ ...current, [server.id]: content }));
+        writeLocalDraft(session.user.id, server.project_id, server.id, {
+          content, baseRevision: server.revision_id || null, updatedAt: new Date().toISOString(),
+        });
+        await saveMutation.mutateAsync({ chapter: server, content });
+      }
+      unresolvedDrafts.current.delete(server.id);
+      setDraftRecovery(null);
+      setRecoveryOpen(false);
+      setSaveState("saved");
+    } catch (error) {
+      setToast({ tone: "warning", message: error instanceof Error ? error.message : "草稿处理失败，本机副本已保留。" });
+    } finally { setRecoveryBusy(false); }
   };
 
   const selectProject = (project: Project) => {
@@ -1341,14 +1529,7 @@ function Workspace({
     const handlers: Record<string, () => void> = {
       "command-generate": openGeneration,
       "command-review": openReview,
-      "command-save": () => {
-        if (activeChapter) saveDraft(activeChapter, activeContent);
-        else
-          setToast({
-            tone: "info",
-            message: "当前没有可保存的稿纸。请先新建小说或章节。",
-          });
-      },
+      "command-save": () => { void saveCurrentDraft(); },
       "command-import": () => {
         if (activeProject) setShowImport(true);
         else {
@@ -1367,7 +1548,7 @@ function Workspace({
       listeners.forEach(([name, listener]) =>
         window.removeEventListener(name, listener),
       );
-  }, [activeChapter, activeContent, activeProject, openGeneration, openReview, openSettings, saveDraft]);
+  }, [activeProject, openGeneration, openReview, openSettings, saveCurrentDraft]);
 
   const applyReviewAction = async (
     action: "accept" | "reject" | "reaudit",
@@ -1899,7 +2080,7 @@ function Workspace({
             key={`${activeProject.id}-${studioMode}-${studioAutoOpenAgent ? "agent" : "content"}`}
             initialPanel={studioAutoOpenAgent ? "agent" : "content"}
           />
-          <StoryStudio
+          <Suspense fallback={<p role="status">正在加载写作室…</p>}><StoryStudio
             project={activeProject}
             storyMap={storyMap}
             chapters={chapters}
@@ -1926,7 +2107,7 @@ function Workspace({
              onRetryMemory={() => void retryMemory()}
              onMemoryRun={setMemoryRun}
              onNotice={(tone, message) => setToast({ tone, message })}
-          />
+          /></Suspense>
           </>
         )}
         {view === "desk" && activeProject && (
@@ -1992,8 +2173,20 @@ function Workspace({
       </main>
       </div>
 
+      {draftRecovery && !recoveryOpen && (
+        <button className="button button-primary" style={{ position: "fixed", bottom: 24, right: 24, zIndex: 100 }} onClick={() => setRecoveryOpen(true)}>核对保留的本机草稿</button>
+      )}
+      {draftRecovery && recoveryOpen && <Suspense fallback={<p role="status">正在打开草稿…</p>}>
+        <DraftRecoveryDialog key={draftRecovery.server.id} server={draftRecovery.server} draft={draftRecovery.draft} busy={recoveryBusy} onResolve={(content) => void resolveDraft(content)} onClose={() => setRecoveryOpen(false)} onEdit={(content) => {
+          const draft = { ...draftRecovery.draft, content, updatedAt: new Date().toISOString() };
+          setDraftRecovery({ ...draftRecovery, draft });
+          setDraftById((current) => ({ ...current, [draftRecovery.server.id]: content }));
+          if (!writeLocalDraft(session.user.id, draftRecovery.server.project_id, draftRecovery.server.id, draft)) setToast({ tone: "warning", message: "本机草稿存储不可用，请保持页面打开。" });
+        }} />
+      </Suspense>}
+      {chapterQuery.isError && selectedChapter && <p role="alert">正文加载失败，请重试。<button onClick={() => void chapterQuery.refetch()}>重新加载正文</button></p>}
       {showNewProject && (
-        <NewProjectWizard
+        <Suspense fallback={<p role="status">正在打开新建小说…</p>}><NewProjectWizard
           form={newProjectForm}
           setForm={setNewProjectForm}
           onClose={() => setShowNewProject(false)}
@@ -2003,7 +2196,7 @@ function Workspace({
           }}
           busy={createProjectMutation.isPending}
           defaultMode={newProjectStartMode}
-        />
+        /></Suspense>
       )}
       {showImport && (
         <ImportModal

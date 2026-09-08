@@ -135,6 +135,8 @@ def create_canon(
         rebuild_search_index(
             db_engine=db.get_bind(),
             owner_id=current_user.id,
+            chapter_ids=[],
+            canon_ids=[item.id],
             project_id=project.id,
         )
     except Exception:
@@ -201,6 +203,8 @@ def update_canon(
         rebuild_search_index(
             db_engine=db.get_bind(),
             owner_id=current_user.id,
+            chapter_ids=[],
+            canon_ids=[item.id],
             project_id=item.project_id,
         )
     except Exception:
@@ -275,6 +279,8 @@ def confirm_canon(
         rebuild_search_index(
             db_engine=db.get_bind(),
             owner_id=current_user.id,
+            chapter_ids=[],
+            canon_ids=[item.id],
             project_id=item.project_id,
         )
     except Exception:
@@ -305,6 +311,8 @@ def confirm_project_canon(
         rebuild_search_index(
             db_engine=db.get_bind(),
             owner_id=current_user.id,
+            chapter_ids=[],
+            canon_ids=[item.id],
             project_id=project_id,
         )
     except Exception:
@@ -341,6 +349,8 @@ def mark_canon_needs_review(
         rebuild_search_index(
             db_engine=db.get_bind(),
             owner_id=current_user.id,
+            chapter_ids=[],
+            canon_ids=[item.id],
             project_id=item.project_id,
         )
     except Exception:
