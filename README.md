@@ -1,5 +1,7 @@
 # 章回：长篇小说连续性写作室
 
+[中文](#章回长篇小说连续性写作室) | [English](#english)
+
 “章回”把长篇小说的正文、人物状态、世界规则、时间线、关系、物品、剧情线、伏笔与审核记录保存成可追溯的故事正典。草稿只有在用户审核接受后，才会与正典在同一事务中生效；拒绝草稿不会污染后续记忆。
 
 当前版本支持账号与完全私有的数据空间。每位用户只能看到自己的项目、章节、正典、任务、审核包、导入文件和模型配置。部署者可以选择“邮箱 + 密码并验证邮箱”或“用户名 + 密码、无需邮箱”两种登录模式。系统不内置 Demo 模型，新账号必须自行添加 Provider 并明确设为默认，才能开始生成。
@@ -151,3 +153,161 @@ CI 分别执行 SQLite 测试和 MySQL 8.4 集成测试。覆盖认证、CSRF、
 - 首版只支持 TXT/Markdown，不含小说共享、多人协作、组织空间、多世界线分支、图数据库或分布式任务队列。
 
 系统不能保证模型永不犯错；可靠性来自持久正典、来源追踪、审查闸门、原子提交、租户隔离和可恢复版本，而不是无限延长提示词。
+
+---
+
+## English
+
+### Zhanghui: A Continuity Writing Studio for Long-Form Fiction
+
+Zhanghui stores novel prose, character states, world rules, timelines, relationships, items, plot threads, foreshadowing, and review records as traceable story canon. A draft and its canon updates take effect in the same transaction only after the user reviews and accepts them. Rejected drafts do not contaminate subsequent memory.
+
+The current version supports accounts with fully private data spaces. Each user can access only their own projects, chapters, canon, tasks, review packages, imported files, and model configurations. Deployers can choose either verified email and password authentication or username and password authentication without email. There is no built-in demo model: new users must add a provider and explicitly set it as the default before generating content.
+
+### Continuity and Isolation Guarantees
+
+- Prose revisions are append-only and never overwritten. Every fact retains its source chapter, revision, text range, and excerpt.
+- Severe contradictions block acceptance by default. Forced acceptance requires a reason and creates an audit log entry.
+- Every generation stage persists a snapshot and content hash. After a restart, processing resumes from the most recently completed stage.
+- Editing an earlier confirmed chapter quarantines affected later summaries and canon. Further generation pauses until memory is rebuilt.
+- Both SQLite/FTS5 and MySQL/ngram index only accepted prose and confirmed canon, with filtering by both user and project.
+- Users supply their own API keys. Keys are stored in the operating system credential store under `user_id + provider_id`, never in the database, logs, task snapshots, or project ZIP archives.
+
+### Running Locally on Windows
+
+Prerequisites: Python 3.11, Node.js (including npm), and PowerShell. For the initial setup, run:
+
+```powershell
+Set-Location C:\Users\<your-username>\Desktop\novel_auto_write
+./setup.ps1
+```
+
+Choose one authentication mode for the entire service. The default email verification mode can use Mailpit to receive local test emails:
+
+```powershell
+$env:NOVEL_AUTH_MODE = "email"
+docker compose -f deploy/compose.local.yml up -d
+./start.ps1
+```
+
+To use usernames and passwords without collecting or verifying email addresses, no Docker or SMTP service is required:
+
+```powershell
+$env:NOVEL_AUTH_MODE = "username"
+./start.ps1
+```
+
+Open:
+
+- Writing studio: <http://127.0.0.1:8000>
+- Mailpit inbox: <http://127.0.0.1:8025>
+- API documentation: <http://127.0.0.1:8000/docs>
+
+In email mode, open the verification email in Mailpit after registering. In username mode, you can log in immediately after registering. Once logged in, add a provider in Model Settings (模型设置). `setup.ps1` creates `.venv` in the project root, installs backend and npm dependencies, and builds the frontend. By default, `start.ps1` listens only on `127.0.0.1:8000`.
+
+`NOVEL_AUTH_MODE` accepts only `email` or `username` and defaults to `email`. It is a server-level setting, not a per-user option; a single instance does not offer both registration methods on its login page. Choose a mode before the first deployment and keep it stable. Changing this setting changes the login method but does not automatically convert existing email accounts into username accounts, or vice versa.
+
+Usernames undergo NFKC normalization, trimming, and case normalization. They must contain 3–64 characters and may include letters from scripts such as Chinese, digits, and interior `.`, `_`, or `-` characters. For example, `Writer_01` and `writer_01` identify the same account.
+
+Username mode does not collect email addresses and therefore has no email-based password recovery. Users should keep their passwords safe. Logged-in users can still change their password and revoke sessions on other devices in Account & Security (账号与安全).
+
+If PowerShell blocks script execution:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File ./setup.ps1
+powershell -ExecutionPolicy Bypass -File ./start.ps1
+```
+
+To use email mode without Docker, configure a standard SMTP service before starting:
+
+```powershell
+$env:NOVEL_SMTP_HOST = "smtp.example.com"
+$env:NOVEL_SMTP_PORT = "587"
+$env:NOVEL_SMTP_USERNAME = "novel@example.com"
+$env:NOVEL_SMTP_PASSWORD = "your-app-password"
+$env:NOVEL_SMTP_USE_TLS = "1"
+$env:NOVEL_SMTP_FROM = "novel@example.com"
+./start.ps1
+```
+
+### Claiming Projects from an Earlier Version
+
+When upgrading a single-user database, existing projects are initially assigned to a `legacy_owner` account that cannot log in. They are not automatically assigned to the first person who registers on a public instance. A local administrator can assign them to the intended account according to the current authentication mode:
+
+```powershell
+# Email mode: the target account must have verified its email address.
+$env:PYTHONPATH = "backend"
+./.venv/Scripts/python.exe -m app.cli claim-legacy --email "owner@example.com"
+
+# Username mode: the target account only needs to be registered.
+./.venv/Scripts/python.exe -m app.cli claim-legacy --username "owner_name"
+```
+
+The command does not rewrite project, chapter, revision, or canon content, so content hashes remain unchanged. If legacy projects include original imported files, these are safely moved into the new tenant directory at `uploads/<user_id>/<project_id>/`. Legacy system credentials stored under a bare `provider_id` are also atomically renamed to `user_id:provider_id`. Run the command as the original service's operating system account so it can access the same credential store. A consistent SQLite snapshot is created automatically before migration.
+
+### Adding a Model Provider
+
+Three fixed protocols are supported:
+
+- `chat_completions`: OpenAI-compatible `POST /v1/chat/completions`.
+- `responses`: OpenAI `POST /v1/responses`, using `text.format` for structured tasks.
+- `anthropic_messages`: Anthropic-native `POST /v1/messages`, using `output_config.format` for structured tasks.
+
+The Anthropic form automatically fills in `https://api.anthropic.com/v1` and the default API version. Each provider can configure models for six roles: plot planning, prose writing, fact extraction, continuity review, style review, and targeted revision. After adding providers, explicitly select an account default. You can also choose a different provider for an individual generation task. Once created, a task freezes the provider ID, protocol, role mapping, and configuration version, but never the API key.
+
+Public deployment mode allows only `api.openai.com` and `api.anthropic.com` by default. Administrators must add custom gateways to `NOVEL_ALLOWED_PROVIDER_HOSTS`. Production mode rejects loopback and private network addresses, redirects, and DNS rebinding.
+
+### Data and Backups
+
+While editing, the current browser stores a local draft isolated by account, novel, and chapter. When you reopen the writing page, you can compare it with the server text and restore or merge it. Revision conflicts never automatically overwrite server content. The local copy is removed once its corresponding content is successfully saved. Logging out preserves unsaved local copies so the same account can recover them after logging in again. Local copies are not included in project ZIP archives and are deleted when you clear the browser's site data.
+
+The chapter directory uses `GET /api/projects/{id}/chapters?include_content=false` to retrieve only chapter metadata and word counts. Prose is fetched on demand through `GET /api/chapters/{id}`. Existing calls that omit `include_content` still return the current prose. Revision history supports `offset` and `limit` pagination, with a default limit of 100 and a maximum of 200, ordered by revision number ascending. Ordinary draft saves do not refresh the full-text index. Prose confirmation, canon changes, and memory invalidation for earlier chapters update only affected entries; startup retains a full index repair.
+
+```text
+data/
+├─ novel.sqlite3
+├─ backups/                     # Snapshots before migration or review acceptance
+└─ uploads/
+   └─ <user_id>/<project_id>/   # Original imports isolated by tenant
+```
+
+Project ZIP archives contain prose, revision history, canon, timelines, plot threads, review packages, and original imported files, but no providers or API keys. SQLite creates consistent database snapshots before migrations and review acceptance. MySQL creates a user project ZIP before review acceptance; before infrastructure migrations, use `deploy/backup-before-migrate.sh`, which runs `mysqldump --single-transaction`. Backup files are readable only by the service account by default.
+
+### Linux Production Deployment
+
+The production target is a single application host, MySQL 8.4 LTS, a fixed HTTPS domain, and a dedicated Linux service account. Only email mode requires standard SMTP. Example configuration files:
+
+- `deploy/compose.mysql.yml`: MySQL 8.4, `utf8mb4_0900_ai_ci`, and `ngram_token_size=2`.
+- `deploy/novel-auto-write.service`: systemd service.
+- `deploy/Caddyfile`: HTTPS reverse proxy.
+- `.env.example`: application environment variable reference.
+
+Production requires `NOVEL_ENV=production`, either `NOVEL_AUTH_MODE=email` or `NOVEL_AUTH_MODE=username`, a public HTTPS URL, trusted hosts, exact CORS origins, and secure cookies. Email mode also requires SMTP configuration; username mode does not call the email service. The Linux credential store uses Secret Service. The application must run under a dedicated account with an available DBus/Secret Service session. Multiple application nodes are outside the scope of the initial release; move credentials to an external secrets manager before scaling out.
+
+MySQL enables four background task workers by default. Different novels can call models and persist results concurrently, while tasks for the same novel always run serially in creation order to prevent prose, graph, and summary updates from overwriting one another. Set `NOVEL_JOB_WORKERS` to a value from 1 to 32 to adjust concurrency; lower it when model APIs impose rate limits. The default database pool settings are `NOVEL_DB_POOL_SIZE=10` and `NOVEL_DB_MAX_OVERFLOW=20`. When increasing worker concurrency, reserve at least four additional connections for web requests and SSE. Keep SQLite at one worker.
+
+Run database migrations:
+
+```bash
+export PYTHONPATH=backend
+.venv/bin/python -m app.cli migrate
+```
+
+### Testing
+
+```powershell
+./.venv/Scripts/python.exe -m pytest -q
+./.venv/Scripts/python.exe -m ruff check backend
+npm --prefix frontend run build
+```
+
+CI runs SQLite tests and MySQL 8.4 integration tests separately. Coverage includes authentication, CSRF, token expiration and reuse, cross-tenant 404 responses, default and per-task provider selection, Anthropic non-streaming and SSE errors, atomic review acceptance, task recovery, Chinese full-text search, and backup scans for leaked keys. Tests also use real legacy SQLite schemas to verify content fingerprints, owner foreign keys, and migration of original imported files.
+
+### Technology Stack and Scope
+
+- Backend: Python 3.11, FastAPI, SQLAlchemy 2, Alembic, SQLite/FTS5, and MySQL 8.4/ngram.
+- Frontend: React, TypeScript, Vite, and TanStack Query.
+- Passwords: Argon2id. Sessions: server-side random tokens, HttpOnly/SameSite cookies, Origin checks, and double-submit CSRF validation.
+- The initial release supports only TXT/Markdown. Novel sharing, collaborative editing, organization workspaces, branching story worlds, graph databases, and distributed task queues are not included.
+
+The system cannot guarantee that models never make mistakes. Reliability comes from persistent canon, source tracking, review gates, atomic commits, tenant isolation, and recoverable revisions—not indefinitely longer prompts.
