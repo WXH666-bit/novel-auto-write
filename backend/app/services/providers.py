@@ -346,6 +346,8 @@ def _base_url(profile: Any) -> str:
         else "https://api.openai.com/v1"
     )
     base = str(_profile_value(profile, "base_url", default) or "").strip() or default
+    if protocol == "chat_completions":
+        base = base.rstrip("/").removesuffix("/chat/completions")
     validate_provider_url(base)
     return base.rstrip("/") + "/"
 
@@ -904,7 +906,7 @@ class _ProviderBase:
                     json=dict(payload) if payload is not None else None,
                     extensions=extensions,
                 )
-            except (httpx.TimeoutException, httpx.NetworkError) as exc:
+            except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
                 raise ProviderError(
                     f"模型请求超时或网络中断：{exc}", retryable=True, uncertain=True
                 ) from exc
@@ -1129,7 +1131,7 @@ class OpenAICompatibleProvider(_ProviderBase):
                             delta = choices[0].get("delta", {})
                             if isinstance(delta, dict) and delta.get("content"):
                                 yield str(delta["content"])
-            except (httpx.TimeoutException, httpx.NetworkError) as exc:
+            except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
                 raise ProviderError(
                     f"流式模型请求中断：{exc}", retryable=True, uncertain=True
                 ) from exc
@@ -1441,7 +1443,7 @@ class AnthropicMessagesProvider(_ProviderBase):
                                 if isinstance(text, str) and text:
                                     yield text
                         event_name = None
-            except (httpx.TimeoutException, httpx.NetworkError) as exc:
+            except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
                 raise ProviderError(
                     f"Anthropic 流式模型请求中断：{exc}", retryable=True, uncertain=True
                 ) from exc

@@ -155,6 +155,10 @@ class ProjectUpdate(BaseModel):
 
 
 class ProjectRead(ORMModel):
+    cover: str | None = None
+    cover_image_id: str | None = None
+    last_excerpt: str | None = None
+    last_title: str | None = None
     id: str
     name: str
     title: str

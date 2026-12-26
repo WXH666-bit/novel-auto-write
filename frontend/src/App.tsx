@@ -120,6 +120,8 @@ import AuthScreen, {
 import InkLandscape, { InkInteractionLayer } from "./InkLandscape";
 const NewProjectWizard = lazy(() => import("./NewProjectWizard"));
 const StoryStudio = lazy(() => import("./StoryStudio"));
+import { WorkspaceTabs, BookArt } from "./DeskChrome";
+import { readPrefs } from "./desk";
 import MobileWorkshopTabs from "./MobileWorkshopTabs";
 import {
   CONTEXT_LENGTH_PRESETS,
@@ -400,7 +402,15 @@ function Workspace({
   );
   const generationFormRef = useRef(generationForm);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const draftTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const cancelDraftTimer = (id: string) => {
+    clearTimeout(draftTimers.current.get(id));
+    draftTimers.current.delete(id);
+  };
+  const clearDraftTimers = () => {
+    draftTimers.current.forEach((timer) => clearTimeout(timer));
+    draftTimers.current.clear();
+  };
   const chapterWrites = useRef(new ChapterWriteQueue());
   const draftBaseRevisions = useRef(new Map<string, string | null>());
   const completingChapter = useRef(false);
@@ -429,10 +439,7 @@ function Workspace({
 
   useEffect(() => {
     const clearWorkspaceState = () => {
-      if (draftTimer.current) {
-        clearTimeout(draftTimer.current);
-        draftTimer.current = null;
-      }
+      clearDraftTimers();
       if (generationSettingsTimer.current) {
         clearTimeout(generationSettingsTimer.current);
         generationSettingsTimer.current = null;
@@ -479,7 +486,7 @@ function Workspace({
       if (generationSettingsTimer.current) {
         clearTimeout(generationSettingsTimer.current);
       }
-      if (draftTimer.current) clearTimeout(draftTimer.current);
+      clearDraftTimers();
       pendingGenerationSettings.current = null;
     },
     [],
@@ -504,6 +511,7 @@ function Workspace({
     enabled: Boolean(activeProjectId),
   });
   const chapters = chaptersQuery.data ?? [];
+  const resumeId = view === "library" && activeProjectId ? readPrefs(session.user.id, activeProjectId).last : undefined;
   const projectMemoryQuery = useQuery({
     queryKey: ["project-memory", activeProjectId],
     queryFn: () => getProjectMemory(activeProjectId),
@@ -578,7 +586,7 @@ function Workspace({
 
   const showDraftConflict = async (chapter: Chapter, content: string) => {
     unresolvedDrafts.current.add(chapter.id);
-    if (draftTimer.current) clearTimeout(draftTimer.current);
+    cancelDraftTimer(chapter.id);
     const draft = readLocalDraft(session.user.id, chapter.project_id, chapter.id) || {
       content, baseRevision: chapter.revision_id || null, updatedAt: new Date().toISOString(),
     };
@@ -931,7 +939,9 @@ function Workspace({
           ),
       );
       void queryClient.invalidateQueries({ queryKey: ["projects"] });
-      setSaveState(draftByIdRef.current[saved.id] !== undefined && draftByIdRef.current[saved.id] !== saved.content ? "dirty" : "saved");
+      setSaveState(Object.entries(draftByIdRef.current).some(([id, text]) =>
+        id !== saved.id || text !== saved.content
+      ) ? "dirty" : "saved");
     },
     onError: (error, { chapter, content }) => {
       setSaveState("error");
@@ -950,10 +960,7 @@ function Workspace({
       return;
     }
     completingChapter.current = true;
-    if (draftTimer.current) {
-      clearTimeout(draftTimer.current);
-      draftTimer.current = null;
-    }
+    cancelDraftTimer(activeChapter.id);
     setCompletionBusy(true);
     try {
       const chapter = activeChapter;
@@ -1064,16 +1071,16 @@ function Workspace({
     });
     if (!persisted) setToast({ tone: "warning", message: "浏览器无法保存本机草稿，请保持页面打开并尽快保存到服务器。" });
     setSaveState("dirty");
-    if (draftTimer.current) clearTimeout(draftTimer.current);
+    cancelDraftTimer(activeChapter.id);
     if (unresolvedDrafts.current.has(activeChapter.id)) return;
-    draftTimer.current = setTimeout(
-      () => saveDraft(activeChapter, content),
-      1200,
-    );
+    draftTimers.current.set(activeChapter.id, setTimeout(() => {
+      draftTimers.current.delete(activeChapter.id);
+      saveDraft(activeChapter, content);
+    }, 1200));
   };
 
   const saveCurrentDraft = useCallback(async () => {
-    if (activeChapter) { saveDraft(activeChapter, activeContent); return; }
+    if (activeChapter) { cancelDraftTimer(activeChapter.id); saveDraft(activeChapter, activeContent); return; }
     if (!selectedChapter) {
       setToast({ tone: "info", message: "当前没有可保存的稿纸。请先新建小说或章节。" });
       return;
@@ -1128,7 +1135,7 @@ function Workspace({
 
   const selectProject = (project: Project) => {
     setActiveProjectId(project.id);
-    setActiveChapterId(project.current_chapter_id || "");
+    setActiveChapterId(readPrefs(session.user.id, project.id).last || project.current_chapter_id || "");
     setJob(null);
     setReview(null);
     setMemoryRun(null);
@@ -1695,6 +1702,10 @@ function Workspace({
       return;
     }
     try {
+      if (Object.keys(draftByIdRef.current).length) {
+        setToast({tone:"warning", message:"还有未保存的稿纸。请在保存完成后导出。"});
+        return;
+      }
       const blob = await downloadExport(activeProject.id);
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
@@ -1825,7 +1836,9 @@ function Workspace({
           <span className="brand-divider" />
           <span className="brand-caption">长篇叙事案头</span>
         </button>
-        {workspaceView ? (
+        {view === "studio" ? (
+          <WorkspaceTabs mode={studioMode} change={setStudioMode} />
+        ) : workspaceView ? (
           <div className="workspace-context" aria-label="当前写作位置">
             <span>{headerKicker}</span>
             <ChevronRight size={13} />
@@ -1982,6 +1995,7 @@ function Workspace({
       <main className={`main-content view-${view}`}>
         {view === "library" && (
           <LibraryView
+            resumeChapter={chapters.find((row) => row.id === resumeId)}
             projects={projects}
             activeProjectId={activeProjectId}
             onSelect={selectProject}
@@ -2081,6 +2095,14 @@ function Workspace({
             initialPanel={studioAutoOpenAgent ? "agent" : "content"}
           />
           <Suspense fallback={<p role="status">正在加载写作室…</p>}><StoryStudio
+            key={activeProject.id}
+            userId={session.user.id}
+            hasLocalDraft={(id) => draftByIdRef.current[id] !== undefined || Boolean(readLocalDraft(session.user.id, activeProject.id, id))}
+            canon={canon}
+            job={job}
+            onExport={exportProject}
+            onReview={openReview}
+            reviewAvailable={Boolean(review)}
             project={activeProject}
             storyMap={storyMap}
             chapters={chapters}
@@ -2350,6 +2372,7 @@ export default function App() {
 }
 
 function LibraryView({
+  resumeChapter,
   projects,
   activeProjectId,
   onSelect,
@@ -2358,6 +2381,7 @@ function LibraryView({
   onDelete,
   onSettings,
 }: {
+  resumeChapter?: Chapter;
   projects: Project[];
   activeProjectId: string;
   onSelect: (project: Project) => void;
@@ -2366,9 +2390,25 @@ function LibraryView({
   onDelete: (project: Project) => void;
   onSettings: () => void;
 }) {
+  const [list, setList] = useState(false);
+  const recent = projects.find((project) => project.id === activeProjectId) || projects[0];
   return (
-    <div className="library-page">
-      <section className="library-intro">
+    <div className={"library-page" + (recent ? " has-books" : "") + (list ? " list-library" : "")}>
+      {recent ? (
+        <section className="resume-book">
+          <BookArt project={recent} />
+          <div>
+            <p className="eyebrow">接着写</p>
+            <div className="resume-title">{recent.title}</div>
+            <strong>{resumeChapter?.title || recent.last_title || recent.genre}</strong>
+            <p>{(resumeChapter?.id && resumeChapter.id !== recent.current_chapter_id
+              ? resumeChapter.summary : recent.last_excerpt) || recent.logline}</p>
+            <button className="button button-primary" onClick={() => onSelect(recent)}>
+              继续创作 <ArrowRight size={15} />
+            </button>
+          </div>
+        </section>
+      ) : <section className="library-intro">
         <div>
           <p className="eyebrow">你的故事</p>
           <h1>
@@ -2386,7 +2426,7 @@ function LibraryView({
           <strong>实时呈现，自动保存</strong>
           <small>每次改动都会留下版本和来源，需要时仍可回溯。</small>
         </div>
-      </section>
+      </section>}
 
       <div className="library-toolbar">
         <div className="toolbar-heading">
@@ -2394,6 +2434,7 @@ function LibraryView({
           <span>{projects.length} 个项目</span>
         </div>
         <div className="toolbar-actions">
+          {recent && <button className="text-button shelf-toggle" onClick={() => setList(!list)}>{list ? "书架视图" : "列表视图"}</button>}
           <button className="text-button" onClick={onSettings}>
             <Settings size={15} /> 工作室设置
           </button>
@@ -2458,12 +2499,7 @@ function ProjectCard({
   return (
     <article className={`project-card ${active ? "is-active" : ""}`}>
       <button className="project-card-main" onClick={onOpen}>
-        <div
-          className={`project-mark mark-${project.source === "imported" ? "sage" : "blue"}`}
-        >
-          <span>{project.cover_mark || project.title.slice(0, 1)}</span>
-          <small>{project.source === "imported" ? "导入稿" : "工作中"}</small>
-        </div>
+        <BookArt project={project} />
         <div className="project-card-copy">
           <div className="project-card-title">
             <h3>{project.title}</h3>
@@ -3903,7 +3939,7 @@ function SettingsView({
            <div className="settings-heading"><div><p className="eyebrow">连接模型</p><h1>模型与生成</h1><p>每个连接只属于当前账号。密钥会放在系统凭据库里，不会写入小说、任务快照或项目导出。</p><p className="settings-default-guide"><strong>账户默认</strong> 用于未特别指定的生成任务；生成时仍可以临时切换连接。</p></div><span className="settings-provider-status"><span className="status-dot green" /> {defaultProviderId ? "账户默认已设置" : "尚未设置账户默认"}</span></div>
           <div className="provider-settings-grid">
              <div className="settings-card provider-list-card"><div className="settings-card-head"><div><h2>我的连接</h2><p>{providers.length ? `${providers.length} 个私有配置` : "尚未添加连接"}</p></div><button className="button button-secondary button-small" onClick={beginNew}><PlusCircle size={14} /> 新增</button></div>{providers.length ? <div className="provider-list">{providers.map((item) => { const isAccountDefault = defaultProviderId ? item.id === defaultProviderId : Boolean(item.is_default); const vision = Boolean(item.capabilities?.vision); return <div className="provider-list-row" key={item.id}><button className={`provider-list-item ${item.id === selectedId && !isNew ? "is-selected" : ""}`} onClick={() => { setIsNew(false); setSelectedId(item.id || ""); setNotice(""); setCapabilitySaveState("idle"); }}><span className="provider-list-icon"><ServerCog size={15} /></span><span><strong>{item.name}</strong><small>{item.protocol === "anthropic_messages" ? "Anthropic" : item.protocol === "responses" ? "Responses" : "Chat Completions"} · {vision ? "支持视觉" : "仅文本"}</small></span>{isAccountDefault && <em>账户默认</em>}<ChevronRight size={14} /></button>{item.id && <button className={`provider-default-action ${isAccountDefault ? "is-default" : ""}`} onClick={() => void setAccountDefault(item.id || "")} disabled={busy || isAccountDefault}>{isAccountDefault ? <><CheckCircle2 size={13} /> 当前账户默认</> : <><CheckCircle2 size={13} /> 设为账户默认</>}</button>}</div>; })}</div> : <div className="provider-empty"><div className="provider-empty-seal"><ServerCog size={20} /></div><strong>尚未添加连接</strong><p>先添加你自己的连接，章回不会自动创建内置配置或共享密钥。</p><button className="button button-primary" onClick={beginNew}><Plus size={14} /> 添加第一个连接</button></div>}</div>
-            {draft ? <div className="settings-card provider-editor-card"><div className="settings-card-head"><div><p className="eyebrow">{isNew ? "新增连接" : "编辑连接"}</p><h2>{isNew ? "新增连接" : draft.name || "编辑连接"}</h2><p>填写连接地址、默认模型和密钥；高级参数可以按需展开。</p></div>{!isNew && draft.id === defaultProviderId && <span className="connection-state"><span className="status-dot green" /> 账户默认使用中</span>}</div><div className="connection-section"><div className="connection-section-title"><strong>连接模型</strong><span>生成、摘要和 Agent 共用此连接</span></div><div className="form-grid"><label className="field"><span>显示名称</span><input value={draft.name} onChange={(event) => update("name", event.target.value)} placeholder="例如：我的 Claude" /></label><label className="field"><span>协议</span><select value={draft.protocol || "chat_completions"} onChange={(event) => switchProtocol(event.target.value as ProviderProfile["protocol"])}><option value="chat_completions">OpenAI Chat Completions</option><option value="responses">OpenAI Responses</option><option value="anthropic_messages">Anthropic Messages</option></select></label><label className="field field-wide"><span>Base URL</span><input value={draft.base_url} onChange={(event) => update("base_url", event.target.value)} placeholder={draft.protocol === "anthropic_messages" ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1"} /></label><label className="field"><span>默认模型</span><input value={draft.default_model || ""} onChange={(event) => update("default_model", event.target.value)} placeholder={draft.protocol === "anthropic_messages" ? "claude-sonnet-4-5" : "local-storyteller"} /></label><label className="field field-wide"><span>API Key <small>{draft.api_key_set ? "已有密钥；留空即保留" : "只在需要时填写"}</small></span><input type="password" autoComplete="new-password" value={draft.api_key || ""} onChange={(event) => update("api_key", event.target.value)} placeholder={draft.api_key_set ? "••••••••（已安全保存）" : "粘贴你的 API Key"} /></label></div></div><div className="advanced-parameters"><button type="button" className="advanced-toggle" onClick={() => setAdvancedOpen((open) => !open)} aria-expanded={advancedOpen}><span><ChevronDown size={14} /> 高级参数</span><small>{advancedOpen ? "收起" : "按需展开"}</small></button>{advancedOpen && <div className="form-grid advanced-parameters-grid"><PresetNumberField key={`${isNew ? "new" : draft.id || selectedId}-context-length`} label="上下文长度" value={draft.context_length ?? 32768} options={CONTEXT_LENGTH_PRESETS} min={1024} onChange={(value) => update("context_length", value)} /><PresetNumberField key={`${isNew ? "new" : draft.id || selectedId}-max-output`} label="最大输出 tokens" value={draft.max_output_tokens ?? 4096} options={MAX_OUTPUT_TOKENS_PRESETS} min={256} onChange={(value) => update("max_output_tokens", value)} /><label className="field"><span>请求超时（毫秒）</span><input type="number" min="1000" value={draft.timeout_ms || 60000} onChange={(event) => update("timeout_ms", Number(event.target.value))} /></label>{draft.protocol === "anthropic_messages" && <label className="field"><span>Anthropic API 版本</span><input value={draft.api_version || "2023-06-01"} onChange={(event) => update("api_version", event.target.value)} placeholder="2023-06-01" /></label>}{draft.protocol === "anthropic_messages" && <label className="field field-wide"><span>Anthropic Workspace ID <small>可选</small></span><input value={draft.anthropic_workspace_id || ""} onChange={(event) => update("anthropic_workspace_id", event.target.value)} placeholder="workspace_…" /></label>}</div>}</div><div className="form-actions"><button className="button button-secondary" onClick={test} disabled={busy || testState === "testing"}><RefreshCw size={14} className={testState === "testing" ? "spin" : ""} /> {testState === "testing" ? "测试中…" : "测试连接"}</button><button className="button button-primary" onClick={save} disabled={busy}><Save size={14} /> {busy ? "保存中…" : "保存连接"}</button>{!isNew && draft.id && <button className="button button-quiet-danger" onClick={remove} disabled={busy}><Trash2 size={14} /> 删除</button>}</div>{notice && <p className={`settings-notice ${testState === "error" || capabilitySaveState === "error" ? "is-error" : ""}`} role="status">{notice}</p>}{!isNew && <div className="provider-editor-footer"><button className="text-button" onClick={() => void setAccountDefault(draft.id || "")} disabled={busy || draft.id === defaultProviderId}><CheckCircle2 size={14} /> {draft.id === defaultProviderId ? "当前账户默认连接" : "设为账户默认"}</button>{draft.api_key_set && <button className="text-button text-danger" onClick={clearKey} disabled={busy}><Trash2 size={14} /> 删除已保存密钥</button>}</div>}</div> : <div className="settings-card provider-editor-empty"><p className="eyebrow">选择连接</p><h2>选择一个连接开始</h2><p>左侧列表显示本账号的连接配置。没有默认连接时，生成按钮会引导你完成设置。</p><button className="button button-secondary" onClick={beginNew}><Plus size={14} /> 新增连接</button></div>}
+            {draft ? <div className="settings-card provider-editor-card"><div className="settings-card-head"><div><p className="eyebrow">{isNew ? "新增连接" : "编辑连接"}</p><h2>{isNew ? "新增连接" : draft.name || "编辑连接"}</h2><p>填写连接地址、默认模型和密钥；高级参数可以按需展开。</p></div>{!isNew && draft.id === defaultProviderId && <span className="connection-state"><span className="status-dot green" /> 账户默认使用中</span>}</div><div className="connection-section"><div className="connection-section-title"><strong>连接模型</strong>{isNew ? <button className="text-button" type="button" onClick={() => setDraft({ ...draft, name: "SenseNova", protocol: "chat_completions", base_url: "https://token.sensenova.cn/v1", default_model: "sensenova-6.9-flash", api_key: "" })}>填入 SenseNova 配置</button> : <span>生成、摘要和 Agent 共用此连接</span>}</div><div className="form-grid"><label className="field"><span>显示名称</span><input value={draft.name} onChange={(event) => update("name", event.target.value)} placeholder="例如：我的 Claude" /></label><label className="field"><span>协议</span><select value={draft.protocol || "chat_completions"} onChange={(event) => switchProtocol(event.target.value as ProviderProfile["protocol"])}><option value="chat_completions">OpenAI Chat Completions</option><option value="responses">OpenAI Responses</option><option value="anthropic_messages">Anthropic Messages</option></select></label><label className="field field-wide"><span>Base URL</span><input value={draft.base_url} onChange={(event) => update("base_url", event.target.value)} placeholder={draft.protocol === "anthropic_messages" ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1"} /></label><label className="field"><span>默认模型</span><input value={draft.default_model || ""} onChange={(event) => update("default_model", event.target.value)} placeholder={draft.protocol === "anthropic_messages" ? "claude-sonnet-4-5" : "local-storyteller"} /></label><label className="field field-wide"><span>API Key <small>{draft.api_key_set ? "已有密钥；留空即保留" : "只在需要时填写"}</small></span><input type="password" autoComplete="new-password" value={draft.api_key || ""} onChange={(event) => update("api_key", event.target.value)} placeholder={draft.api_key_set ? "••••••••（已安全保存）" : "粘贴你的 API Key"} /></label></div></div><div className="advanced-parameters"><button type="button" className="advanced-toggle" onClick={() => setAdvancedOpen((open) => !open)} aria-expanded={advancedOpen}><span><ChevronDown size={14} /> 高级参数</span><small>{advancedOpen ? "收起" : "按需展开"}</small></button>{advancedOpen && <div className="form-grid advanced-parameters-grid"><PresetNumberField key={`${isNew ? "new" : draft.id || selectedId}-context-length`} label="上下文长度" value={draft.context_length ?? 32768} options={CONTEXT_LENGTH_PRESETS} min={1024} onChange={(value) => update("context_length", value)} /><PresetNumberField key={`${isNew ? "new" : draft.id || selectedId}-max-output`} label="最大输出 tokens" value={draft.max_output_tokens ?? 4096} options={MAX_OUTPUT_TOKENS_PRESETS} min={256} onChange={(value) => update("max_output_tokens", value)} /><label className="field"><span>请求超时（毫秒）</span><input type="number" min="1000" value={draft.timeout_ms || 60000} onChange={(event) => update("timeout_ms", Number(event.target.value))} /></label>{draft.protocol === "anthropic_messages" && <label className="field"><span>Anthropic API 版本</span><input value={draft.api_version || "2023-06-01"} onChange={(event) => update("api_version", event.target.value)} placeholder="2023-06-01" /></label>}{draft.protocol === "anthropic_messages" && <label className="field field-wide"><span>Anthropic Workspace ID <small>可选</small></span><input value={draft.anthropic_workspace_id || ""} onChange={(event) => update("anthropic_workspace_id", event.target.value)} placeholder="workspace_…" /></label>}</div>}</div><div className="form-actions"><button className="button button-secondary" onClick={test} disabled={busy || testState === "testing"}><RefreshCw size={14} className={testState === "testing" ? "spin" : ""} /> {testState === "testing" ? "测试中…" : "测试连接"}</button><button className="button button-primary" onClick={save} disabled={busy}><Save size={14} /> {busy ? "保存中…" : "保存连接"}</button>{!isNew && draft.id && <button className="button button-quiet-danger" onClick={remove} disabled={busy}><Trash2 size={14} /> 删除</button>}</div>{notice && <p className={`settings-notice ${testState === "error" || capabilitySaveState === "error" ? "is-error" : ""}`} role="status">{notice}</p>}{!isNew && <div className="provider-editor-footer"><button className="text-button" onClick={() => void setAccountDefault(draft.id || "")} disabled={busy || draft.id === defaultProviderId}><CheckCircle2 size={14} /> {draft.id === defaultProviderId ? "当前账户默认连接" : "设为账户默认"}</button>{draft.api_key_set && <button className="text-button text-danger" onClick={clearKey} disabled={busy}><Trash2 size={14} /> 删除已保存密钥</button>}</div>}</div> : <div className="settings-card provider-editor-empty"><p className="eyebrow">选择连接</p><h2>选择一个连接开始</h2><p>左侧列表显示本账号的连接配置。没有默认连接时，生成按钮会引导你完成设置。</p><button className="button button-secondary" onClick={beginNew}><Plus size={14} /> 新增连接</button></div>}
           </div>
           {draft && <details className="settings-card advanced-role-card"><summary className="advanced-role-summary"><div><h2>角色模型映射</h2><p>按工作指定模型；留空时沿用连接的默认模型。</p></div><ChevronDown size={16} /></summary><div className="role-grid">{roles.map(([key, label]) => <label className="role-field" key={key}><span>{label}</span><input value={draft.model_roles?.[key] || ""} placeholder={draft.default_model || "沿用默认模型"} onChange={(event) => setDraft({ ...draft, model_roles: { ...(draft.model_roles || {}), [key]: event.target.value } })} /></label>)}</div></details>}
           {draft && <ProviderCapabilityCard draft={draft} onChange={(enabled) => void saveCapability(enabled)} saveState={capabilitySaveState} disabled={busy} />}

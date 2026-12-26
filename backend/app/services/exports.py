@@ -1001,16 +1001,12 @@ def _restore_asset_bytes(
         if destination.parent != project_root:
             raise ValueError("人物图片存储路径无效")
         if destination.exists():
-            if not destination.is_file() or destination.read_bytes() != raw:
-                destination = (
-                    project_root / f"{actual_hash}-{uuid.uuid4().hex[:8]}{suffix}"
-                ).resolve()
-                if destination.exists() and (
-                    not destination.is_file() or destination.read_bytes() != raw
-                ):
-                    raise ValueError("人物图片目标文件冲突")
-        if not destination.exists():
-            _write_restore_file(destination, raw, journal)
+            # Each MediaAsset owns its storage key, even when the cover and a
+            # reference were uploaded from exactly the same image.
+            destination = (project_root / f"{actual_hash}-{uuid.uuid4().hex}{suffix}").resolve()
+            if destination.exists() or destination.parent != project_root:
+                raise ValueError("人物图片目标文件冲突")
+        _write_restore_file(destination, raw, journal)
         restored[asset_id] = destination
     return restored
 
@@ -1777,6 +1773,16 @@ def _restore_project_zip(
             maps=maps,
             journal=journal,
         )
+        if not project_id and project_data.get("notebook"):
+            from .notebook import Notebook
+
+            restored = Notebook.model_validate(project_data["notebook"])
+            for row in [restored, *restored.cards]:
+                # Missing images must never retain an ID from the original book.
+                image = maps["assets"].get(row.image_id)
+                row.image_id = image.id if image else None
+            project.notebook = restored.model_dump(mode="json", exclude={"version"})
+            project.notebook_version = 1
         session.commit()
         return project
 

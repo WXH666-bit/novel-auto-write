@@ -110,7 +110,8 @@ def _role_mapping(payload: ProviderPayload | ProviderPatch, current: dict[str, A
 
 def _base_url_for(protocol: str, value: str | None) -> str:
     if value and value.strip():
-        return value.strip().rstrip("/")
+        base = value.strip().rstrip("/")
+        return base.removesuffix("/chat/completions") if protocol == "chat_completions" else base
     if protocol == "anthropic_messages":
         return DEFAULT_ANTHROPIC_BASE_URL
     return "https://api.openai.com/v1"

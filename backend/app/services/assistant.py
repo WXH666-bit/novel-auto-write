@@ -4936,6 +4936,7 @@ def apply_proposal(
     expected_version: int | None = None,
     expected_memory_epoch: int | None = None,
     reason: str | None = None,
+    commit: bool = True,
 ) -> Proposal:
     project = db.scalar(
         select(Project).where(Project.id == proposal.project_id, Project.owner_id == user.id).with_for_update()
@@ -4949,13 +4950,15 @@ def apply_proposal(
         proposal.status = "conflict"
         proposal.conflict_reason = "故事记忆版本已变化"
         proposal.resolved_at = utcnow()
-        db.commit()
+        if commit:
+            db.commit()
         raise RuntimeError("故事记忆版本已变化，请重新生成提案")
     if expected_version is not None and proposal.base_version is not None and expected_version != proposal.base_version:
         proposal.status = "conflict"
         proposal.conflict_reason = "客户端提交的实体版本与提案基线不一致"
         proposal.resolved_at = utcnow()
-        db.commit()
+        if commit:
+            db.commit()
         raise RuntimeError("实体版本冲突，请刷新后重试")
     if proposal.base_version is not None and proposal.target_id:
         if proposal.operation in {"update_character", "upsert_character", "create_character"}:
@@ -4983,7 +4986,8 @@ def apply_proposal(
             proposal.status = "conflict"
             proposal.conflict_reason = "实体已被其他窗口更新或删除"
             proposal.resolved_at = utcnow()
-            db.commit()
+            if commit:
+                db.commit()
             raise RuntimeError("实体版本冲突，请刷新后重试")
     try:
         if proposal.operation in {"create_character", "update_character", "upsert_character"}:
@@ -5005,7 +5009,8 @@ def apply_proposal(
         proposal.status = "conflict"
         proposal.conflict_reason = str(exc)[:2000]
         proposal.resolved_at = utcnow()
-        db.commit()
+        if commit:
+            db.commit()
         raise
     if proposal.base_version is not None and version is not None:
         # A newly created entity has version 1; an update's pre-apply version
@@ -5053,8 +5058,10 @@ def apply_proposal(
             after_json={"operation": proposal.operation, "target_id": proposal.target_id},
         )
     )
-    db.commit()
-    db.refresh(proposal)
+    db.flush()
+    if commit:
+        db.commit()
+        db.refresh(proposal)
     return proposal
 
 

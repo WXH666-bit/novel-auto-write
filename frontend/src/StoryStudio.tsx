@@ -1,15 +1,27 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AgentWelcome } from "./AgentWelcome";
+import { BookHeader, DeskTools, Divider } from "./DeskChrome";
+import { useDesk, type Notebook, type Panel } from "./desk";
+import { Manuscript, Notes, References, Tasks, Proof } from "./WritingSurface";
+import { CardDialog, Planning } from "./Planning";
+import type { CanonItem, GenerationJob } from "./types";
+import { type CSSProperties, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/react";
 
 import {
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
+  Bookmark,
+  ChevronDown,
+  Clock3,
   BookOpenCheck,
   Bot,
   Check,
   CheckCircle2,
   CircleAlert,
-  Clock3,
+  Eye,
+  History,
   Cpu,
   FileText,
   FileDiff,
@@ -20,7 +32,7 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Send,
+  SquarePen,
   Sparkles,
   Square,
   Table2,
@@ -93,6 +105,8 @@ type AgentDraftPatch = AssistantProposalUpdatePatch & {
   label?: string;
 };
 
+const Threads = lazy(() => import("./Threads").then((module) => ({ default: module.Threads })));
+const World = lazy(() => import("./Threads").then((module) => ({ default: module.World })));
 const StoryGraphView = lazy(() => import("./StoryGraphView"));
 
 const AUTOMATIC_APPLY_PREVIEW_MS = 6000;
@@ -209,6 +223,13 @@ function providerDisplayName(profile?: ProviderProfile | null) {
 }
 
 interface StoryStudioProps {
+  userId: string;
+  hasLocalDraft: (chapterId: string) => boolean;
+  canon: CanonItem[];
+  job: GenerationJob | null;
+  onReview: () => void;
+  onExport: () => void;
+  reviewAvailable: boolean;
   project: Project;
   storyMap: StoryMap;
   chapters: Chapter[];
@@ -1646,7 +1667,6 @@ function CharacterGallery({
 }
 
 function fallbackGraph(
-  project: Project,
   characters: CharacterCard[],
   storyMap: StoryMap,
   activeChapter: Chapter | null,
@@ -2098,6 +2118,7 @@ function GlobalDiffWorkspace({
         detail: {
           projectId: project.id,
           action,
+          done: () => setSubmitting(""),
           proposalIds: rows.map(({ proposal }) => proposal.id),
         },
       }),
@@ -2110,7 +2131,7 @@ function GlobalDiffWorkspace({
           <span className="eyebrow">全书协作校样</span>
           <h2>逐章查看 Agent 的改动</h2>
           <p>
-            Agent 按章节顺序工作。这里的内容尚未进入正式正文，接受后才会统一写入并整理新的全书记忆。
+            核对改动后整批写入。全书协作会同时确认涉及的章节，并重新整理记忆。
           </p>
         </div>
         {rows.length > 0 && (
@@ -2286,12 +2307,14 @@ function AgentLiveBuildRail({
 }
 
 function AgentDock({
+  onEditorProvider,
+  hasLocalDraft,
+  permission,
   project,
   target,
   character,
   chapters,
   activeChapter,
-  activeContent,
   onChapter,
   assistantProvider,
   assistantProviders = [],
@@ -2299,7 +2322,7 @@ function AgentDock({
   onProposalDismiss,
   onFollowProposal,
   onProposalApplied,
-  relationNodeCount = 0,
+  graph,
   mobileVisible = true,
   autoOpen = false,
   onNotice,
@@ -2308,12 +2331,14 @@ function AgentDock({
   onOpenGlobalDiff,
   onMemoryRun,
 }: {
+  onEditorProvider: (id: string) => void;
+  hasLocalDraft: StoryStudioProps["hasLocalDraft"];
+  permission: Notebook["permissions"] | "loading";
   project: Project;
   target: AgentTarget;
   character: CharacterCard | null;
   chapters: Chapter[];
   activeChapter: Chapter | null;
-  activeContent: string;
   onChapter: (chapter: Chapter) => void;
   assistantProvider?: ProviderProfile | null;
   assistantProviders?: ProviderProfile[];
@@ -2323,7 +2348,7 @@ function AgentDock({
   onProposalApplied: (
     proposal: AssistantProposal | AssistantProposal[],
   ) => void | Promise<void>;
-  relationNodeCount?: number;
+  graph: StoryGraph;
   mobileVisible?: boolean;
   autoOpen?: boolean;
   onNotice?: StoryStudioProps["onNotice"];
@@ -2381,6 +2406,19 @@ function AgentDock({
     proposalsRef.current = proposals;
   }, [proposals]);
   const [message, setMessage] = useState("");
+  const messageInput = useRef<HTMLTextAreaElement>(null);
+  const historyTrigger = useRef<HTMLButtonElement>(null);
+  const transcript = useRef<HTMLDivElement>(null);
+  const [readingEarlier, setReadingEarlier] = useState(false);
+  const scrollToLatest = useCallback(() => {
+    if (transcript.current) transcript.current.scrollTop = 0;
+    setReadingEarlier(false);
+  }, []);
+  useEffect(scrollToLatest, [scrollToLatest, conversation?.id]);
+  const insertPrompt = (prompt: string) => {
+    setMessage((draft) => (draft ? [draft, prompt].join("\n") : prompt));
+    messageInput.current?.focus();
+  };
   const [streamingText, setStreamingText] = useState("");
   const [status, setStatus] = useState<AssistantConversation["status"]>("idle");
   const [liveOutputStarted, setLiveOutputStarted] = useState(false);
@@ -2389,6 +2427,10 @@ function AgentDock({
     autoOpen ? "Agent 已就位，可以从右侧开始描述你的想法。" : "",
   );
   const [historyOpen, setHistoryOpen] = useState(false);
+  const closeHistory = () => {
+    setHistoryOpen(false);
+    historyTrigger.current?.focus();
+  };
   const [historySearch, setHistorySearch] = useState("");
   const [historyMode, setHistoryMode] = useState<"all" | AgentWorkMode>("all");
   const [allowImage, setAllowImage] = useState(false);
@@ -3057,15 +3099,9 @@ function AgentDock({
     liveSendRef.current = null;
     conversationCursorIdRef.current = "";
     setSelectedProviderId(nextProviderId);
+    setAllowImage(false);
     onWorkModeChange(nextMode);
-    const nextProvider = selectableProviders.find(
-      (profile) => profile.id === nextProviderId,
-    );
-    setNotice(
-      nextMode === "global"
-        ? `新的全书协作已准备好${nextProvider ? `，将使用 ${providerDisplayName(nextProvider)}` : ""}。改动会按章节进入左侧 Diff。`
-        : `新的章节对话已准备好${nextProvider ? `，将使用 ${providerDisplayName(nextProvider)}` : ""}。Agent 会自动跟随当前章节。`,
-    );
+    setNotice(nextMode === "global" ? "新的全书协作已准备好。" : "新的章节对话已准备好。");
     setHistoryOpen(false);
     setHistorySearch("");
     sequenceRef.current = 0;
@@ -3131,13 +3167,13 @@ function AgentDock({
   };
   const send = async () => {
     const content = message.trim();
-    if (!content || agentIsBusy) return;
+    if (!content || agentIsBusy || permission === "loading") return;
     const currentConversation = conversationRef.current || conversation;
     if (
       currentConversation?.id &&
       currentConversation.provider_available === false
     ) {
-      setNotice("原对话使用的模型已不可用，请先从上方选择一个模型继续。");
+      setNotice("原对话使用的模型已不可用，请先在输入区选择一个可用模型。");
       return;
     }
     if (
@@ -3148,7 +3184,7 @@ function AgentDock({
       return;
     }
     const writeIntent =
-      workMode === "chapter" && shouldAutoCreateChapterDraft(content);
+      permission !== "suggest" && workMode === "chapter" && shouldAutoCreateChapterDraft(content);
     let workingChapter = writeIntent
       ? isWritableChapter(activeChapter)
         ? activeChapter
@@ -3204,6 +3240,7 @@ function AgentDock({
       onOpenGlobalDiff();
       return;
     }
+    scrollToLatest();
     setMessage("");
     setNotice("");
     setStreamingText("");
@@ -3223,8 +3260,7 @@ function AgentDock({
       workMode,
       workingChapter,
     );
-    const imageId = character?.image_media_id || character?.portrait?.id || "";
-    const authorisedAssets = allowImage && imageId ? [imageId] : [];
+    const authorisedAssets = allowImage && canSeeImage && imageId ? [imageId] : [];
     setAllowImage(false); // image permission is intentionally one-shot
     const localMessage = {
       id: `local-${Date.now()}`,
@@ -3289,6 +3325,14 @@ function AgentDock({
         proposalIds.includes(proposal.id) && proposal.status === "proposed",
     );
     if (!selected.length) return;
+    if (selected.some((p) => {
+      if (p.target.type !== "chapter" && !p.operation?.includes("chapter")) return false;
+      const id = p.target_id || p.target.id || p.scope_chapter_id || activeChapter?.id;
+      return id && hasLocalDraft(id);
+    })) {
+      notifyFallback(onNotice, "warning", "相关章节仍有本机草稿，请先保存并核对改动。");
+      return;
+    }
     setBusyProposal("auto-apply");
     try {
       const { proposals: nextRows, memory_run: nextMemoryRun } = await applyAssistantProposals(
@@ -3352,6 +3396,8 @@ function AgentDock({
       setBusyProposal("");
     }
   }, [
+    activeChapter?.id,
+    hasLocalDraft,
     busyProposal,
     onNotice,
     onProposalApplied,
@@ -3399,14 +3445,15 @@ function AgentDock({
         event as CustomEvent<{
           projectId?: string;
           action?: "apply" | "reject";
+          done?: () => void;
           proposalIds?: string[];
         }>
       ).detail;
       if (detail?.projectId !== project.id || !detail.proposalIds?.length) return;
       if (detail.action === "apply") {
-        void applyPendingProposals(detail.proposalIds);
+        void applyPendingProposals(detail.proposalIds).finally(detail.done);
       } else if (detail.action === "reject") {
-        void rejectPendingProposals(detail.proposalIds);
+        void rejectPendingProposals(detail.proposalIds).finally(detail.done);
       }
     };
     window.addEventListener("story-studio-global-diff-action", handleGlobalDiffAction);
@@ -3419,6 +3466,7 @@ function AgentDock({
   useEffect(() => {
     if (
       workMode === "global" ||
+      permission === "suggest" || permission === "loading" ||
       busyProposal ||
       status === "queued" ||
       status === "running" ||
@@ -3434,7 +3482,7 @@ function AgentDock({
     const key = pending.map((proposal) => proposal.id).sort().join("|");
     if (autoApplyBatchRef.current === key) return undefined;
     const elapsed = Date.now() - lastProposalActivityRef.current;
-    const wait = lastProposalActivityRef.current
+    const wait = permission === "draft" && lastProposalActivityRef.current
       ? Math.max(0, AUTOMATIC_APPLY_PREVIEW_MS - elapsed)
       : 0;
     const timer = window.setTimeout(() => {
@@ -3442,7 +3490,7 @@ function AgentDock({
       void applyPendingProposals(pending.map((proposal) => proposal.id));
     }, wait);
     return () => window.clearTimeout(timer);
-  }, [applyPendingProposals, busyProposal, proposals, status, workMode]);
+  }, [applyPendingProposals, busyProposal, proposals, status, workMode, permission]);
   const retryFailedRun = async () => {
     if (!conversation || !failedRunId || retrying) return;
     setRetrying(true);
@@ -3549,9 +3597,19 @@ function AgentDock({
     ? conversation?.provider_profile_id ||
       (conversationProviderUnavailable ? "__unavailable__" : selectedProviderId)
     : selectedProviderId || defaultAssistantProvider?.id || "";
+  const imageId =
+    workMode === "chapter" && target.type === "character" && character?.portrait
+      ? character.image_media_id || character.portrait.id
+      : "";
+  useEffect(() => {
+    setAllowImage(false);
+  }, [imageId, providerSelectValue, conversation?.id]);
   const boundProviderIsSelectable = selectableProviders.some(
     (profile) => profile.id === providerSelectValue,
   );
+  useEffect(() => {
+    onEditorProvider(providerSelectValue);
+  }, [onEditorProvider, providerSelectValue]);
   const changeConversationProvider = (nextProviderId: string) => {
     if (!nextProviderId || nextProviderId === providerSelectValue) return;
     const nextProvider = selectableProviders.find(
@@ -3572,36 +3630,31 @@ function AgentDock({
     workMode === "global"
       ? project.title
       : target.type === "character"
-      ? character?.name || "未命名人物"
-      : target.type === "thread"
-        ? "当前情节线"
-        : target.type === "relationship"
-          ? "当前关系"
-          : activeChapter?.title || "当前稿纸";
+        ? character?.name || findGraphNode(graph, target.id)?.label || "未命名人物"
+        : target.type === "thread"
+          ? findGraphNode(graph, target.id)?.label || "当前情节线"
+          : target.type === "relationship"
+            ? graph.edges.find((edge) => edge.id === target.id)?.label || "当前关系"
+            : activeChapter?.title || "当前稿纸";
   const targetScopeLabel =
     workMode === "global"
       ? "全书协作"
       : target.type === "character"
-      ? "人物设定"
-      : target.type === "thread"
-        ? "情节线"
-        : target.type === "relationship"
-          ? "人物关系"
-          : "当前章节";
+        ? "人物设定"
+        : target.type === "thread"
+          ? "情节线"
+          : target.type === "relationship"
+            ? "人物关系"
+            : "当前章节";
   const globalPending =
-    workMode === "global"
+    workMode === "global" || permission === "suggest"
       ? proposals.filter((proposal) => proposal.status === "proposed")
       : [];
-  const quickPromptVisibility = getAgentQuickPromptVisibility(
-    target,
-    relationNodeCount,
-  );
+  const quickPromptVisibility = getAgentQuickPromptVisibility(target, graph.nodes.length);
   const reduceMotion = useReducedMotion();
   const showThinkingTransition =
-    !liveOutputStarted &&
-    (status === "queued" || status === "running" || status === "streaming");
-  const thinkingTitle =
-    status === "queued" ? "Agent 正在准备这次协作" : "Agent 正在思考";
+    !liveOutputStarted && (status === "queued" || status === "running" || status === "streaming");
+  const thinkingTitle = status === "queued" ? "Agent 正在准备这次协作" : "Agent 正在思考";
   const thinkingDetail =
     activeStage === "extracting_proposals"
       ? "正在把回复整理成人物卡、正文或图谱草稿"
@@ -3615,152 +3668,112 @@ function AgentDock({
     status === "error"
       ? "error"
       : hasPreviewProposal
-          ? "change"
+        ? "change"
         : status === "reconnecting" || status === "disconnected"
           ? "warning"
-          : status === "queued" ||
-                status === "running" ||
-                status === "streaming"
-              ? "busy"
-              : "idle";
+          : agentIsBusy
+            ? "busy"
+            : "idle";
   const agentRailText =
     (status === "error" || status === "cancelled") && notice
       ? notice
       : hasPreviewProposal
-      ? workMode === "global"
-        ? "全书改动已进入左侧 Diff"
-        : "改动已显示在当前内容"
-      : notice ||
-        (status === "reconnecting"
-          ? "正在恢复实时连接，已收到的内容不会丢失…"
-          : status === "disconnected"
-            ? "实时连接暂时中断，正在等待恢复。"
-            : status === "queued" ||
-                status === "running" ||
-                status === "streaming"
-              ? "Agent 正在处理当前请求…"
-              : "Agent 已就位，等待你的下一条指令。");
-  const AgentRailIcon =
-    agentRailTone === "error" || agentRailTone === "warning"
-      ? CircleAlert
-      : agentRailTone === "change"
-        ? CheckCircle2
-        : agentRailTone === "busy"
-          ? Loader2
-          : Bot;
+        ? workMode === "global"
+          ? "全书改动已进入校样"
+          : permission === "suggest"
+            ? "建议已进入校样"
+            : "改动已显示在当前内容"
+        : notice ||
+          (status === "reconnecting"
+            ? "正在恢复实时连接，已收到的内容不会丢失…"
+            : status === "disconnected"
+              ? "实时连接暂时中断，正在等待恢复。"
+              : agentIsBusy
+                ? "Agent 正在处理当前请求…"
+                : "Agent 已就位");
+  const showNotice = agentRailTone !== "idle" || Boolean(notice);
+  const ScopeIcon =
+    workMode === "global"
+      ? BookOpenCheck
+      : target.type === "character"
+        ? UserRound
+        : target.type === "thread" || target.type === "relationship"
+          ? Network
+          : Bookmark;
+  const modelLabel = effectiveProviderModel || effectiveProviderName;
   return (
-    <aside
-      className={`agent-dock ${mobileVisible ? "" : "mobile-panel-hidden"}`}
-    >
-      <div className="agent-dock-head">
-        <div className="agent-dock-identity">
-          <span className="agent-dock-mark" aria-hidden="true">
-            <Bot size={17} />
-          </span>
-          <div>
-            <span className="agent-dock-kicker">持续协作</span>
-            <h2>和 Agent 一起写</h2>
-          </div>
-        </div>
-        <div className="agent-dock-head-actions">
-          <span
-            className={`agent-status-dot agent-status-${status}`}
-            title={status}
-          />
+    <aside className={`agent-dock ${mobileVisible ? "" : "mobile-panel-hidden"}`}>
+      <header className="agent-toolbar">
+        <div className="agent-modes" role="group" aria-label="Agent 工作方式选择">
           <button
             type="button"
-            className="agent-head-action"
-            onClick={() => setHistoryOpen((open) => !open)}
-            aria-label={historyOpen ? "收起历史对话" : "查看历史对话"}
-            aria-expanded={historyOpen}
-            title="历史对话"
+            aria-pressed={workMode === "chapter"}
+            onClick={() => changeWorkMode("chapter")}
+            disabled={!activeChapter}
           >
-            <Clock3 size={14} />
-            {conversationRows.length > 0 && <small>{conversationRows.length}</small>}
+            当前章节
           </button>
           <button
             type="button"
-            className="agent-head-action"
-            onClick={() => startNewConversation()}
-            aria-label="新建 Agent 对话"
-            title="新对话"
+            aria-pressed={workMode === "global"}
+            onClick={() => changeWorkMode("global")}
           >
-            <Plus size={15} />
+            全书协作
           </button>
         </div>
-      </div>
-      <div className="agent-session-meta" aria-label="当前 Agent 会话信息">
-        <label
-          className={`agent-model-ticket ${conversationProviderUnavailable ? "is-unavailable" : ""}`}
+        <button
+          type="button"
+          className="agent-head-action"
+          ref={historyTrigger}
+          onClick={() => setHistoryOpen((open) => !open)}
+          aria-label={historyOpen ? "收起历史对话" : "查看历史对话"}
+          aria-expanded={historyOpen}
+          title="历史对话"
         >
-          <Cpu size={12} aria-hidden="true" />
-          <span>
-            <small>{conversation?.id ? "本对话模型" : "新对话模型"}</small>
-            <select
-              value={providerSelectValue}
-              onChange={(event) => changeConversationProvider(event.target.value)}
-              disabled={agentIsBusy || selectableProviders.length === 0}
-              aria-label="选择 Agent 模型"
-              title={effectiveProviderLabel}
-            >
-              {!providerSelectValue && (
-                <option value="">尚未添加模型</option>
-              )}
-              {providerSelectValue && !boundProviderIsSelectable && (
-                <option value={providerSelectValue} disabled>
-                  {effectiveProviderLabel} · 不可用
-                </option>
-              )}
-              {selectableProviders.map((profile) => (
-                <option key={profile.id} value={profile.id}>
-                  {providerDisplayName(profile)}
-                </option>
-              ))}
-            </select>
-          </span>
-        </label>
-        <span
-          className="agent-session-memory"
-          aria-label={`已记住 ${rememberedTurns} 轮对话`}
+          <History size={17} />
+        </button>
+        <button
+          type="button"
+          className="agent-head-action"
+          onClick={() => {
+            startNewConversation();
+            messageInput.current?.focus();
+          }}
+          aria-label="新建 Agent 对话"
+          title="新对话"
         >
-          <span className={`status-dot ${canSeeImage ? "green" : ""}`} />
-          {rememberedTurns ? `记忆 ${rememberedTurns} 轮` : "新对话"}
-          {canSeeImage ? " · 可看图" : ""}
-        </span>
-      </div>
-      <div
-        className={`agent-status-rail agent-status-rail-${agentRailTone}`}
-        aria-label="Agent 当前状态"
-      >
-        <AnimatePresence initial={false} mode="wait">
-          <motion.div
-            className="agent-notice"
-            key={`${agentRailTone}:${agentRailText}`}
-            role="status"
-            aria-live={agentRailTone === "error" ? "assertive" : "polite"}
-            aria-atomic="true"
-            initial={reduceMotion ? false : { opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: reduceMotion ? 0 : 0.14 }}
-          >
-            <AgentRailIcon
-              size={13}
-              className={agentRailTone === "busy" ? "spin" : undefined}
-            />
-            <span>{agentRailText}</span>
-            {failedRunId && (
-              <button
-                type="button"
-                className="button button-secondary button-small"
-                onClick={() => void retryFailedRun()}
-                disabled={retrying}
-              >
-                <RefreshCw size={12} /> {retrying ? "正在重试…" : "继续重试"}
-              </button>
-            )}
-          </motion.div>
-        </AnimatePresence>
+          <SquarePen size={16} />
+        </button>
+      </header>
+      <div className={`agent-status-rail agent-status-rail-${agentRailTone}`} aria-label="Agent 当前状态">
+        <div className="agent-topic">
+          <ScopeIcon size={14} aria-hidden="true" />
+          <strong title={targetLabel}>{targetLabel}</strong>
+          {globalPending.length > 0 ? (
+            <button type="button" onClick={onOpenGlobalDiff}>
+              查看 {globalPending.length} 处 Diff
+            </button>
+          ) : (
+            rememberedTurns > 0 && (
+              <small title={`已记住 ${rememberedTurns} 轮对话`}>{rememberedTurns} 轮对话</small>
+            )
+          )}
+        </div>
+        <div
+          className={showNotice ? "agent-feedback" : "visually-hidden"}
+          role="status"
+          aria-live={agentRailTone === "error" ? "assertive" : "polite"}
+          aria-atomic="true"
+        >
+          {agentRailTone === "busy" && <Loader2 className="spin" size={12} />}
+          {(agentRailTone === "error" || agentRailTone === "warning") && <CircleAlert size={13} />}
+          <span title={agentRailText}>{agentRailText}</span>
+          {failedRunId && (
+            <button type="button" onClick={() => void retryFailedRun()} disabled={retrying}>
+              <RefreshCw size={12} /> {retrying ? "正在重试…" : "继续重试"}
+            </button>
+          )}
+        </div>
       </div>
       <AnimatePresence initial={false}>
         {historyOpen && (
@@ -3768,20 +3781,23 @@ function AgentDock({
             className="agent-history-panel"
             role="dialog"
             aria-label="历史 Agent 会话"
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                closeHistory();
+              }
+            }}
             initial={reduceMotion ? false : { opacity: 0, x: 18 }}
             animate={{ opacity: 1, x: 0 }}
             exit={reduceMotion ? { opacity: 0 } : { opacity: 0, x: 18 }}
             transition={{ duration: reduceMotion ? 0 : 0.18 }}
           >
             <header>
-              <div>
-                <span>协作档案</span>
-                <strong>历史对话</strong>
-              </div>
+              <strong>历史对话</strong>
               <button
                 type="button"
                 className="agent-head-action"
-                onClick={() => setHistoryOpen(false)}
+                onClick={closeHistory}
                 aria-label="关闭历史对话"
               >
                 <X size={15} />
@@ -3798,11 +3814,13 @@ function AgentDock({
               />
             </label>
             <div className="agent-history-modes" role="group" aria-label="筛选历史对话">
-              {([
-                ["all", "全部"],
-                ["global", "全书协作"],
-                ["chapter", "当前章节"],
-              ] as const).map(([value, label]) => (
+              {(
+                [
+                  ["all", "全部"],
+                  ["global", "全书协作"],
+                  ["chapter", "当前章节"],
+                ] as const
+              ).map(([value, label]) => (
                 <button
                   type="button"
                   key={value}
@@ -3813,18 +3831,10 @@ function AgentDock({
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              className="agent-history-new"
-              onClick={() => startNewConversation()}
-            >
+            <button type="button" className="agent-history-new" onClick={() => startNewConversation()}>
               <Plus size={14} /> 新建{workMode === "global" ? "全书" : "章节"}对话
             </button>
-            <div
-              className="agent-history-list"
-              role="listbox"
-              aria-label="历史对话列表"
-            >
+            <div className="agent-history-list" role="listbox" aria-label="历史对话列表">
               {filteredConversationRows.length ? (
                 filteredConversationRows.map((row) => {
                   const selected = row.id === conversation?.id;
@@ -3846,10 +3856,7 @@ function AgentDock({
                       <span className="agent-history-copy">
                         <strong>{row.title || "新的写作对话"}</strong>
                         <small>
-                          {conversationWorkMode(row.purpose) === "global"
-                            ? "全书协作"
-                            : "当前章节"}
-                          {selected ? " · 当前对话" : ""}
+                          {conversationWorkMode(row.purpose) === "global" ? "全书协作" : "当前章节"}
                           {row.updated_at ? ` · ${formatDate(row.updated_at)}` : ""}
                         </small>
                         <small className="agent-history-model">
@@ -3874,230 +3881,204 @@ function AgentDock({
           </motion.section>
         )}
       </AnimatePresence>
-      <section className="agent-scope agent-context" aria-label="Agent 工作方式">
-        <div
-          className="agent-scope-tabs"
-          role="group"
-          aria-label="Agent 工作方式选择"
-        >
-          <button
-            type="button"
-            className={workMode === "global" ? "is-active" : ""}
-            onClick={() => changeWorkMode("global")}
-          >
-            <BookOpenCheck size={12} /> 全书协作
-          </button>
-          <button
-            type="button"
-            className={workMode === "chapter" ? "is-active" : ""}
-            onClick={() => changeWorkMode("chapter")}
-            disabled={!activeChapter}
-          >
-            <FileText size={12} /> 当前章节
-          </button>
-        </div>
-        <div className="agent-context-ledger">
-          <PencilLine size={13} />
-          <span>
-            <strong>{targetLabel}</strong>
-            <small>
-              {workMode === "global"
-                ? "稳定版全书记忆 + 相关章节检索；改动先进入 Diff"
-                : `自动跟随当前稿纸 · 全书摘要 + 前 10 章`}
-            </small>
-          </span>
-          {globalPending.length > 0 && (
-            <button type="button" onClick={onOpenGlobalDiff}>
-              查看 {globalPending.length} 处 Diff
-            </button>
+      {imageId && (
+        <div className="agent-image-auth">
+          {canSeeImage ? (
+            <label>
+              <input
+                type="checkbox"
+                checked={allowImage}
+                onChange={(event) => setAllowImage(event.target.checked)}
+              />
+              本次允许查看人物图
+            </label>
+          ) : (
+            <small>当前模型不支持看图</small>
           )}
         </div>
-      </section>
-      {character?.portrait && (
-        <div className="agent-image-auth">
-          <label>
-            <input
-              type="checkbox"
-              checked={allowImage}
-              onChange={(event) => setAllowImage(event.target.checked)}
-              disabled={!canSeeImage}
-            />{" "}
-            让 Agent 看这张人物图（本次）
-          </label>
-          <small>
-            {canSeeImage
-              ? `${effectiveProviderName} 可以看图；发送后授权立即清空。`
-              : `${effectiveProviderName} 没有开启视觉输入，本次不能发送图片。`}
-          </small>
-        </div>
       )}
-      <div className="agent-transcript" aria-live="polite">
+      <div
+        ref={transcript}
+        className="agent-transcript"
+        aria-live="polite"
+        onScroll={(event) => setReadingEarlier(event.currentTarget.scrollTop < -48)}
+      >
         <div className="agent-messages">
-        {messages.length === 0 && !streamingText ? (
-          <div className="agent-empty">
-            <MessageCircle size={18} />
-            <strong>把脑海里的片段说出来</strong>
-            <p>
-              例如：“她表面冷静，其实害怕再次失去家人。” Agent
-              会把它拆成可以编辑的字段。
-            </p>
-            {(quickPromptVisibility.motivation ||
-              quickPromptVisibility.tension) && (
-              <div className="agent-quick-prompts">
-                {quickPromptVisibility.motivation && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setMessage("帮我补齐这个人物的动机、目标和核心冲突")
-                    }
-                  >
-                    补齐人物动力
-                  </button>
-                )}
-                {quickPromptVisibility.tension && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setMessage("根据现有设定，提出三种更有张力的关系")
-                    }
-                  >
-                    增加关系张力
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        ) : (
-          <>
-            {messages.map((item) => {
-              const content =
-                item.role === "assistant"
-                  ? assistantMessageText(item.content)
-                  : item.content;
-              if (!content) return null;
-              return item.status === "partial" ? (
-                <details
-                  className="agent-message agent-message-partial"
-                  key={item.id}
-                >
-                  <summary>上次未完成</summary>
-                  <p>{content}</p>
-                </details>
-              ) : (
-                <div
-                  className={`agent-message agent-message-${item.role}`}
-                  key={item.id}
-                >
-                  <span>
-                    {item.role === "user"
-                      ? "你"
-                      : item.role === "assistant"
-                        ? "Agent"
-                        : "系统"}
-                  </span>
-                  <p>{content}</p>
-                  {item.context_snapshot?.selection && (
-                    <small className="agent-message-context">
-                      选区 {item.context_snapshot.selection.start}–
-                      {item.context_snapshot.selection.end}
-                    </small>
-                  )}
-                </div>
-              );
-            })}
-            <AnimatePresence initial={false}>
-              {showThinkingTransition && (
-                <motion.div
-                  key="agent-thinking"
-                  className="agent-thinking"
-                  role="status"
-                  aria-label={thinkingTitle}
-                  initial={reduceMotion ? false : { opacity: 0, y: 5 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
-                  transition={{ duration: reduceMotion ? 0 : 0.2 }}
-                >
-                  <span className="agent-thinking-mark" aria-hidden="true">
-                    <PencilLine size={13} />
-                  </span>
-                  <span className="agent-thinking-copy">
-                    <strong>{thinkingTitle}</strong>
-                    <small>{thinkingDetail}</small>
-                  </span>
-                  <span className="agent-thinking-ink" aria-hidden="true">
-                    <span className="agent-thinking-dots">
-                      <i />
-                      <i />
-                      <i />
+          {messages.length === 0 && !streamingText && !agentIsBusy ? (
+            <AgentWelcome
+              mode={workMode}
+              target={target.type}
+              hasChapter={Boolean(activeChapter)}
+              available={quickPromptVisibility}
+              onChoose={insertPrompt}
+            />
+          ) : (
+            <>
+              {messages.map((item) => {
+                const content =
+                  item.role === "assistant" ? assistantMessageText(item.content) : item.content;
+                if (!content) return null;
+                return item.status === "partial" ? (
+                  <details className="agent-message agent-message-partial" key={item.id}>
+                    <summary>上次未完成</summary>
+                    <p>{content}</p>
+                  </details>
+                ) : (
+                  <div className={`agent-message agent-message-${item.role}`} key={item.id}>
+                    <span>
+                      {item.role === "user" ? "你" : item.role === "assistant" ? "Agent" : "系统"}
                     </span>
-                    <span className="agent-thinking-stroke" />
-                  </span>
-                </motion.div>
-              )}
-            </AnimatePresence>
-            {streamingText &&
-              (!streamingMessageIdRef.current ||
-                !messages.some(
-                  (item) => item.id === streamingMessageIdRef.current,
-                )) && (
-              <div className="agent-message agent-message-assistant agent-message-live">
-                <span>Agent</span>
-                <p>
-                  {visibleAgentMessage(streamingText)}
-                  <i className="agent-caret" />
-                </p>
-              </div>
-            )}
-          </>
-        )}
-      </div>
+                    <p>{content}</p>
+                    {item.context_snapshot?.selection && (
+                      <small className="agent-message-context">
+                        选区 {item.context_snapshot.selection.start}–{item.context_snapshot.selection.end}
+                      </small>
+                    )}
+                  </div>
+                );
+              })}
+              <AnimatePresence initial={false}>
+                {showThinkingTransition && (
+                  <motion.div
+                    key="agent-thinking"
+                    className="agent-thinking"
+                    role="status"
+                    aria-label={thinkingTitle}
+                    initial={reduceMotion ? false : { opacity: 0, y: 5 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
+                    transition={{ duration: reduceMotion ? 0 : 0.2 }}
+                  >
+                    <span className="agent-thinking-mark" aria-hidden="true">
+                      <PencilLine size={13} />
+                    </span>
+                    <span className="agent-thinking-copy">
+                      <strong>{thinkingTitle}</strong>
+                      <small>{thinkingDetail}</small>
+                    </span>
+                    <span className="agent-thinking-ink" aria-hidden="true">
+                      <span className="agent-thinking-dots">
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                      <span className="agent-thinking-stroke" />
+                    </span>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+              {streamingText &&
+                (!streamingMessageIdRef.current ||
+                  !messages.some((item) => item.id === streamingMessageIdRef.current)) && (
+                  <div className="agent-message agent-message-assistant agent-message-live">
+                    <span>Agent</span>
+                    <p>
+                      {visibleAgentMessage(streamingText)}
+                      <i className="agent-caret" />
+                    </p>
+                  </div>
+                )}
+            </>
+          )}
+        </div>
       </div>
       <div className="agent-compose">
-        <div className="agent-compose-context">
-          <span>{targetScopeLabel}</span>
-          <strong>{targetLabel}</strong>
-        </div>
+        {readingEarlier && (
+          <button
+            type="button"
+            className="agent-latest"
+            aria-label="回到最新消息"
+            title="回到最新消息"
+            onClick={scrollToLatest}
+          >
+            <ArrowDown size={16} />
+          </button>
+        )}
         <textarea
+          ref={messageInput}
           value={message}
           onChange={(event) => setMessage(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            if (
+              event.key === "Enter" &&
+              (event.metaKey || event.ctrlKey) &&
+              !event.nativeEvent.isComposing
+            ) {
               event.preventDefault();
               void send();
             }
           }}
           placeholder={
             globalPending.length
-              ? "请先处理左侧全书 Diff，再继续本次协作"
+              ? "请先在校样中处理待确认的改动"
               : workMode === "global"
-                ? "描述需要贯穿全书检查或修改的内容…"
-                : "告诉 Agent 当前章节需要怎样继续或修改…"
+                ? "想从全书的哪条线索开始？"
+                : target.type === "character"
+                  ? "聊聊这个人物的故事…"
+                  : "写下你的想法…"
           }
-          rows={3}
+          rows={2}
           aria-label="发送给 Agent 的消息"
           disabled={globalPending.length > 0}
         />
-        <div className="agent-compose-actions">
-          <small>⌘ / Ctrl + Enter 发送</small>
+        <div className="agent-compose-bar">
+          <label className="agent-provider" title={effectiveProviderLabel}>
+            <Sparkles size={14} />
+            <span aria-hidden="true">
+              {conversationProviderUnavailable
+                ? "原模型不可用"
+                : providerSelectValue
+                  ? modelLabel
+                  : "尚未添加模型"}
+            </span>
+            <ChevronDown size={13} />
+            <select
+              value={providerSelectValue}
+              onChange={(event) => changeConversationProvider(event.target.value)}
+              disabled={agentIsBusy || selectableProviders.length === 0}
+              aria-label="选择 Agent 模型"
+              title={effectiveProviderLabel}
+            >
+              {!providerSelectValue && <option value="">尚未添加模型</option>}
+              {providerSelectValue && !boundProviderIsSelectable && (
+                <option value={providerSelectValue} disabled>
+                  {effectiveProviderLabel} · 不可用
+                </option>
+              )}
+              {selectableProviders.map((profile) => (
+                <option key={profile.id} value={profile.id}>
+                  {providerDisplayName(profile)}
+                </option>
+              ))}
+            </select>
+          </label>
+          {canSeeImage && (
+            <span className="agent-vision" title="模型支持看图" role="img" aria-label="模型支持看图">
+              <Eye size={15} />
+            </span>
+          )}
           {agentIsBusy ? (
             <button
               type="button"
-              className="button agent-stop-button button-small"
+              className="agent-submit agent-stop-button"
               onClick={() => void stopActiveRun()}
               disabled={stopping}
+              title={stopping ? "正在停止…" : "停止"}
               aria-label="停止 Agent 当前任务"
             >
-              <Square size={11} fill="currentColor" />
-              {stopping ? "正在停止…" : "停止"}
+              {stopping ? <Loader2 className="spin" size={15} /> : <Square size={12} fill="currentColor" />}
             </button>
           ) : (
             <button
               type="button"
-              className="button button-primary button-small"
+              className="agent-submit"
               onClick={() => void send()}
-              disabled={!message.trim() || globalPending.length > 0}
+              title="发送（Ctrl / ⌘ + Enter）"
+              aria-keyshortcuts="Control+Enter Meta+Enter"
+              aria-label="发送"
+              disabled={!message.trim() || globalPending.length > 0 || permission === "loading"}
             >
-              <Send size={13} /> 发送
+              <ArrowUp size={19} strokeWidth={2.2} />
             </button>
           )}
         </div>
@@ -4107,6 +4088,7 @@ function AgentDock({
 }
 
 export default function StoryStudio({
+  userId, hasLocalDraft, canon, job, onReview, onExport, reviewAvailable, onGenerate,
   project,
   storyMap,
   chapters,
@@ -4130,6 +4112,10 @@ export default function StoryStudio({
 }: StoryStudioProps) {
   const queryClient = useQueryClient();
   const [mode, setMode] = useState<StudioMode>(initialMode);
+  const [visitedPlanning, setVisitedPlanning] = useState(false);
+  useEffect(() => {
+    if (mode === "planning") setVisitedPlanning(true);
+  }, [mode]);
   const [agentWorkMode, setAgentWorkMode] = useState<AgentWorkMode>("chapter");
   const [entityView, setEntityView] = useState<EntityViewMode>(
     initialMode === "story-map" ? "graph" : "table",
@@ -4177,6 +4163,12 @@ export default function StoryStudio({
     retry: false,
   });
   const characters = charactersQuery.data || [];
+  const [editorProvider, setEditorProvider] = useState("");
+  const d = useDesk({
+    userId, project, chapters, chapter: activeChapter, content: activeContent,
+    provider: editorProvider || assistantProvider?.id, change: onContentChange, open: onChapter, mode,
+    setMode: changeMode, notify: (tone, msg) => notifyFallback(onNotice, tone, msg),
+  });
   const selectedCharacter =
     characters.find((character) => character.id === selectedCharacterId) ||
     null;
@@ -4362,12 +4354,12 @@ export default function StoryStudio({
     });
   }, []);
   const followAgentProposal = (proposal: AssistantProposal) => {
-    if (agentWorkMode === "global") {
+    if (agentWorkMode === "global" || d.book.permissions === "suggest") {
       changeMode("global-diff");
       notifyFallback(
         onNotice,
         "info",
-        "Agent 正按章节整理全书改动；左侧 Diff 会持续更新。",
+        "Agent 正在整理改动，请在校样中确认。",
       );
       return;
     }
@@ -4511,7 +4503,7 @@ export default function StoryStudio({
     setManualPaths(new Set());
   };
   const storyGraphFallback = useMemo(
-    () => fallbackGraph(project, characters, storyMap, activeChapter),
+    () => fallbackGraph(characters, storyMap, activeChapter),
     [activeChapter, characters, project, storyMap],
   );
   const persistedGraph = graphQuery.data ||
@@ -4547,8 +4539,6 @@ export default function StoryStudio({
         .filter((item): item is AgentCharacterDraft => Boolean(item)),
     [liveProposals, project.id],
   );
-  const liveCharacterCount = characters.length + draftCharacters.length;
-  const liveGraphCount = visibleGraph.nodes.length + visibleGraph.edges.length;
   const globalDiffProposals = useMemo(
     () => {
       const chapterOrder = new Map(
@@ -4573,8 +4563,10 @@ export default function StoryStudio({
     [chapters, previewProposals],
   );
   const manuscriptAgentDraft = useMemo(
-    () => chapterAgentDraft(activeChapter, activeContent, liveProposals),
-    [activeChapter, activeContent, liveProposals],
+    () => d.book.permissions === "suggest" || agentWorkMode === "global" || !d.ready
+      ? null
+      : chapterAgentDraft(activeChapter, activeContent, liveProposals),
+    [activeChapter, activeContent, liveProposals, d.book.permissions, agentWorkMode, d.ready],
   );
   const agentDrafts = useMemo(
     () => characterAgentDrafts(editing, liveProposals, manualPaths),
@@ -4591,60 +4583,17 @@ export default function StoryStudio({
   );
   return (
     <LayoutGroup>
-      <div className="studio-page">
+      <div className={["studio-page z-desk", "mode-"+mode, d.focus && "in-focus",
+        d.menu && "menu-open", !d.prefs.left && "rail-closed", !d.prefs.right && "dock-closed",
+      ].filter(Boolean).join(" ")}
+        data-tone={d.prefs.theme}
+        style={{"--rail":d.prefs.rail+"px","--dock":d.prefs.dock+"px"} as CSSProperties}>
+        <DeskTools d={d} pending={globalDiffProposals.length} onGenerate={onGenerate} onNew={onCreateChapter} />
+        {d.bookError && <button className="desk-failure" onClick={d.reload}>构思数据未能载入，点击重试</button>}
+        {d.menu && <button className="desk-scrim" aria-label="关闭目录" onClick={()=>d.setMenu(false)} />}
         <div className="studio-layout">
           <aside className="studio-sidebar">
-            <div className="studio-nav-label">
-              <span>工作区</span>
-              <small>{chapters.length} 张稿纸</small>
-            </div>
-            <nav className="studio-nav" aria-label="工作区分类">
-              <button
-                className={mode === "global-diff" ? "is-active" : ""}
-                onClick={() => changeMode("global-diff")}
-                title="全书 Diff"
-              >
-                <FileDiff size={15} /> 全书 Diff{" "}
-                <small className={globalDiffProposals.length ? "has-pending" : ""}>
-                  {globalDiffProposals.length}
-                </small>
-              </button>
-              <button
-                className={mode === "manuscript" ? "is-active" : ""}
-                onClick={() => changeMode("manuscript")}
-                title="写作"
-              >
-                <FileText size={15} /> 写作
-              </button>
-              <button
-                className={mode === "characters" ? "is-active" : ""}
-                onClick={() => changeMode("characters")}
-                title="人物"
-              >
-                <UserRound size={15} /> 人物{" "}
-                <small>{liveCharacterCount}</small>
-              </button>
-              <button
-                className={mode === "story-map" ? "is-active" : ""}
-                onClick={() => {
-                  changeMode("story-map");
-                  setEntityView("graph");
-                }}
-                title="故事图谱"
-              >
-                <Network size={15} /> 故事图谱 <small>{liveGraphCount}</small>
-              </button>
-              <button
-                className={mode === "memory" ? "is-active" : ""}
-                onClick={() => changeMode("memory")}
-                title="全书记忆"
-              >
-                <BookOpenCheck size={15} /> 全书记忆
-                {memoryRun && ["queued", "running"].includes(memoryRun.status) ? (
-                  <small>{Math.round(memoryRun.progress || 0)}%</small>
-                ) : null}
-              </button>
-            </nav>
+            <BookHeader d={d} />
             {globalDiffProposals.length > 0 && (
               <section className="studio-diff-index" aria-label="全书 Diff 章节索引">
                 <header>
@@ -4689,14 +4638,11 @@ export default function StoryStudio({
                 })}
               </section>
             )}
-            <StudioChapterList
+            {mode !== "characters" && <StudioChapterList
               chapters={chapters}
               activeChapterId={activeChapter?.id}
-              onChapter={(chapter) => {
-                changeMode("manuscript");
-                onChapter(chapter);
-              }}
-            />
+              onChapter={(chapter) => d.goto(chapter)}
+            />}
             {mode === "characters" && (
               <div className="studio-character-list">
                 <div className="studio-character-list-head">
@@ -4737,7 +4683,7 @@ export default function StoryStudio({
                     <Sparkles size={13} /> {draftCharacters.length} 张人物草稿生成中
                   </div>
                 )}
-                {liveCharacterCount === 0 && (
+                {characters.length === 0 && draftCharacters.length === 0 && (
                   <div className="studio-list-empty">
                     <UserRound size={16} />
                     还没有人物
@@ -4748,6 +4694,7 @@ export default function StoryStudio({
               </div>
             )}
           </aside>
+          <Divider side="rail" d={d}/>
           <main className="studio-main">
             {memoryRun && ["queued", "running"].includes(memoryRun.status) && (
               <button
@@ -4794,7 +4741,19 @@ export default function StoryStudio({
                 setEntityView("graph");
               }}
             />
-            {mode === "global-diff" ? (
+            {(visitedPlanning || mode === "planning") && (
+              <div hidden={mode !== "planning"}>
+                {d.ready ? <Planning d={d}/> : !d.bookError && <p role="status">正在打开构思手记…</p>}
+              </div>
+            )}
+            {mode === "planning" ? null :
+             mode === "world" || mode === "threads" ? (
+               <Suspense fallback={<p role="status">正在整理故事资料…</p>}>
+                 {mode === "world" ? <World d={d} canon={canon}/> : <Threads d={d} story={storyMap}/>}
+               </Suspense>
+             ) :
+             mode === "proof" ? <Proof key={activeChapter?.id} d={d} onReview={onReview} reviewAvailable={reviewAvailable} onExport={onExport}/> :
+             mode === "global-diff" ? (
               <GlobalDiffWorkspace
                 project={project}
                 chapters={chapters}
@@ -4816,15 +4775,13 @@ export default function StoryStudio({
                 onProposalsChanged={(rows) => refreshProjectAfterProposal(rows)}
               />
             ) : mode === "manuscript" ? (
-              <ManuscriptEditor
+              activeChapter ? <Manuscript key={activeChapter.id} d={d} draft={manuscriptAgentDraft} characters={characters}/> :
+              <EmptyManuscript
                 project={project}
-                activeChapter={activeChapter}
-                activeContent={activeContent}
-                agentDraft={manuscriptAgentDraft}
-                onContentChange={onContentChange}
                 onCreateChapter={onCreateChapter}
                 onStartCharacter={() => {
                   newCharacter();
+                  d.panel("chat");
                   window.dispatchEvent(
                     new CustomEvent("story-studio-mobile-panel", {
                       detail: "agent",
@@ -4935,35 +4892,63 @@ export default function StoryStudio({
               </div>
             )}
           </main>
-          <AgentDock
-            project={project}
-            target={target}
-            character={editing}
-            relationNodeCount={visibleGraph.nodes.length}
-            chapters={chapters}
-            activeChapter={activeChapter}
-            activeContent={activeContent}
-            onChapter={onChapter}
-            assistantProvider={assistantProvider}
-            assistantProviders={assistantProviders}
-            onProposalPreview={handleProposalPreview}
-            onProposalDismiss={dismissProposalPreview}
-            onFollowProposal={followAgentProposal}
-            onProposalApplied={async (proposal) => {
-              (Array.isArray(proposal) ? proposal : [proposal]).forEach((item) =>
-                dismissProposalPreview(item.id),
-              );
-              setManualPaths(new Set());
-              await refreshProjectAfterProposal(proposal);
-            }}
-            autoOpen={autoOpenAgent}
-            onNotice={onNotice}
-            workMode={agentWorkMode}
-            onWorkModeChange={setAgentWorkMode}
-            onOpenGlobalDiff={() => changeMode("global-diff")}
-            onMemoryRun={onMemoryRun}
-          />
+          <Divider side="dock" d={d}/>
+          <aside className="desk-dock">
+            <nav className="desk-panel-tabs" aria-label="写作助手">
+              {(["chat", "notes", "refs", "tasks"] as Panel[]).map((name, index) =>
+                <button key={name} aria-pressed={d.prefs.panel===name} onClick={()=>d.panel(name)}>
+                  {["对话","旁批","资料","任务"][index]}
+                  {((name==="notes" && (d.trial || d.working)) || (name==="tasks" && (reviewAvailable || memoryRun?.status==="running"))) && <i/>}
+                </button>
+              )}
+            </nav>
+            <div className="desk-chat" hidden={d.prefs.panel!=="chat"}>
+              <AgentDock
+                onEditorProvider={setEditorProvider}
+                hasLocalDraft={hasLocalDraft}
+                permission={d.ready ? d.book.permissions : "loading"}
+                project={project}
+                target={target}
+                character={
+                  target.type !== "character"
+                    ? null
+                    : editing?.id === target.id
+                      ? editing
+                      : characters.find((person) => person.id === target.id) ?? null
+                }
+                graph={visibleGraph}
+                chapters={chapters}
+                activeChapter={activeChapter}
+                onChapter={onChapter}
+                assistantProvider={assistantProvider}
+                assistantProviders={assistantProviders}
+                onProposalPreview={handleProposalPreview}
+                onProposalDismiss={dismissProposalPreview}
+                onFollowProposal={followAgentProposal}
+                onProposalApplied={async (proposal) => {
+                  (Array.isArray(proposal) ? proposal : [proposal]).forEach((item) =>
+                    dismissProposalPreview(item.id),
+                  );
+                  setManualPaths(new Set());
+                  await refreshProjectAfterProposal(proposal);
+                }}
+                autoOpen={autoOpenAgent}
+                onNotice={onNotice}
+                workMode={agentWorkMode}
+                onWorkModeChange={setAgentWorkMode}
+                onOpenGlobalDiff={() => {
+                  changeMode("global-diff");
+                  window.dispatchEvent(new CustomEvent("story-studio-mobile-panel", {detail:"content"}));
+                }}
+                onMemoryRun={onMemoryRun}
+              />
+            </div>
+            {d.prefs.panel==="notes" && <Notes d={d}/>}
+            {d.prefs.panel==="refs" && <References d={d} characters={characters} canon={canon}/>}
+            {d.prefs.panel==="tasks" && <Tasks d={d} job={job} memory={memoryRun} review={onReview} retry={()=>onRetryMemory?.()}/>}
+          </aside>
         </div>
+        {d.edit && <CardDialog d={d} characters={characters}/>}
         {expandedCharacter && (
           <CharacterDetailOverlay
             character={expandedCharacter}
@@ -4984,14 +4969,19 @@ function StudioChapterList({
   activeChapterId?: string | null;
   onChapter: (chapter: Chapter) => void;
 }) {
+  const list = useRef<HTMLElement>(null);
+  useEffect(() => {
+    list.current?.querySelector('[aria-current="page"]')?.scrollIntoView({block:"nearest"});
+  }, [activeChapterId]);
   return (
     <section
+      ref={list}
       className="studio-chapter-list"
       aria-labelledby="studio-chapter-list-title"
     >
       <div className="studio-chapter-list-head">
-        <span id="studio-chapter-list-title">稿纸入口</span>
-        <small>{chapters.length} 张</small>
+        <span id="studio-chapter-list-title">目录</span>
+        <small>{chapters.length} 张稿纸</small>
       </div>
       {chapters.length ? (
         chapters.map((chapter) => (
@@ -4999,13 +4989,15 @@ function StudioChapterList({
             type="button"
             className={`studio-chapter-item ${chapter.id === activeChapterId ? "is-selected" : ""}`}
             key={chapter.id}
+            aria-label={chapter.title}
+            aria-current={chapter.id === activeChapterId ? "page" : undefined}
             onClick={() => onChapter(chapter)}
           >
             <span className="studio-chapter-number">
               {String(chapter.number).padStart(2, "0")}
             </span>
             <span>
-              <strong>{chapter.title || "未命名稿纸"}</strong>
+              <strong title={chapter.title}>{chapter.title?.replace(/^第[零一二三四五六七八九十百千万两0-9\s]+章[\s·：:、-]*/, "") || chapter.title || "未命名稿纸"}</strong>
               <small>
                 {chapter.summary
                   ? chapter.summary.slice(0, 28)
@@ -5041,124 +5033,43 @@ function StudioChapterList({
   );
 }
 
-function targetMode(
-  mode: StudioMode,
-  character: CharacterCard,
-): AgentTarget["type"] {
-  return mode === "characters" && character.id ? "character" : "project";
-}
-
-function ManuscriptEditor({
-  project,
-  activeChapter,
-  activeContent,
-  agentDraft,
-  onContentChange,
-  onCreateChapter,
-  onStartCharacter,
-  onImport,
-}: {
-  project: Project;
-  activeChapter: Chapter | null;
-  activeContent: string;
-  agentDraft?: ChapterAgentDraft | null;
-  onContentChange: (content: string) => void;
-  onCreateChapter: () => void;
-  onStartCharacter: () => void;
-  onImport: () => void;
-}) {
-  const agentWriting = Boolean(activeChapter && agentDraft);
-  const displayedContent = agentDraft?.after ?? activeContent;
+function EmptyManuscript({ project, onCreateChapter, onStartCharacter, onImport }: Pick<StoryStudioProps, "project" | "onCreateChapter" | "onImport"> & {onStartCharacter: () => void}) {
   return (
     <div className="manuscript-editor">
       <div className="manuscript-editor-head">
-        <div>
-          <span className="manuscript-kicker">写作</span>
-          <h2>
-            {activeChapter?.title ||
-              (activeChapter
-                ? `第 ${activeChapter.number} 章`
-                : "开始写作")}
-          </h2>
-          <p>
-            {activeChapter
-              ? "这一页只放正文。边写边保存，右侧 Agent 会按当前稿纸协作。"
-              : `${project.title} 还没有稿纸，先新建一张或导入旧稿。`}
-          </p>
+        <div><span className="manuscript-kicker">{project.title}</span><h2>开始写作</h2></div>
+      </div>
+      <div className="manuscript-empty">
+        <FileText size={24} />
+        <strong>还没有稿纸</strong>
+        <p>
+          先铺一张空白稿纸，或把已有章节带进来；Agent
+          也可以从全局设定开始搭骨架。
+        </p>
+        <div className="manuscript-empty-actions">
+          <button
+            type="button"
+            className="button button-primary"
+            onClick={onCreateChapter}
+          >
+            <Plus size={14} /> 开始写正文
+          </button>
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={onStartCharacter}
+          >
+            <UserRound size={14} /> 和 Agent 定人物
+          </button>
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={onImport}
+          >
+            <Upload size={14} /> 导入旧稿
+          </button>
         </div>
       </div>
-      {activeChapter ? (
-        <section
-          className={`manuscript-paper${agentWriting ? " is-agent-writing" : ""}`}
-          aria-label="正文稿纸"
-          aria-busy={agentDraft?.status === "building"}
-        >
-          <div className="manuscript-paper-meta">
-            <span>第 {activeChapter.number} 章</span>
-            {agentWriting ? (
-              <span className="manuscript-live-status" role="status">
-                <Sparkles size={12} />
-                {agentDraft?.status === "building"
-                  ? "Agent 正在写入正文"
-                  : "正在自动保存正文"}
-              </span>
-            ) : (
-              <span>{studioChapterStatusLabel(activeChapter.status)}</span>
-            )}
-          </div>
-          <textarea
-            data-chapter-id={activeChapter.id}
-            className="manuscript-textarea"
-            value={displayedContent}
-            readOnly={agentWriting}
-            onChange={(event) => onContentChange(event.target.value)}
-            placeholder="从一个具体动作开始……"
-            aria-label={`${
-              activeChapter.title || `第 ${activeChapter.number} 章`
-            }正文`}
-            spellCheck
-          />
-          <div className="manuscript-paper-foot">
-            <span>
-              {agentWriting
-                ? "正文正在当前稿纸中成形，完成后会直接保存。"
-                : "正文变更会自动保存；右侧 Agent 会持续跟随当前章节。"}
-            </span>
-          </div>
-        </section>
-      ) : (
-        <div className="manuscript-empty">
-          <FileText size={24} />
-          <strong>还没有稿纸</strong>
-          <p>
-            先铺一张空白稿纸，或把已有章节带进来；Agent
-            也可以从全局设定开始搭骨架。
-          </p>
-          <div className="manuscript-empty-actions">
-            <button
-              type="button"
-              className="button button-primary"
-              onClick={onCreateChapter}
-            >
-              <Plus size={14} /> 开始写正文
-            </button>
-            <button
-              type="button"
-              className="button button-secondary"
-              onClick={onStartCharacter}
-            >
-              <UserRound size={14} /> 和 Agent 定人物
-            </button>
-            <button
-              type="button"
-              className="button button-secondary"
-              onClick={onImport}
-            >
-              <Upload size={14} /> 导入旧稿
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

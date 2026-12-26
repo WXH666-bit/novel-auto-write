@@ -568,3 +568,45 @@ def test_change_proposal_conflict_is_cas_safe(api) -> None:
         # this assertion explicit so a future batch endpoint can tighten the
         # invariant to "partially_applied" without losing CAS coverage.
         assert change_set is not None and change_set.status == "proposed"
+
+
+def test_notebook_covers_and_references_survive_restore(api, monkeypatch) -> None:
+    from backend.app.services import exports
+    from backend.app.services.exports import export_project_zip, restore_project_zip
+
+    monkeypatch.setattr(exports, "DATA_DIR", media_service.DATA_DIR)
+
+    client, factory, owner_id = api
+    project = _new_project(client, title="灯塔手记", start_mode="setup")
+    project_id = project["id"]
+    base = f"/api/projects/{project_id}"
+    images = []
+    for kind in ("cover", "reference"):
+        result = client.post(
+            base + "/media",
+            files={"file": (kind + ".png", _png_bytes(), "image/png")},
+            data={"kind": kind},
+        )
+        assert result.status_code == 201
+        images.append(result.json()["id"])
+    data = {
+        "image_id": images[0],
+        "cards": [{"id": "c", "kind": "idea", "title": "渡船", "image_id": images[1]}],
+    }
+    assert client.put(base + "/notebook", json=data).status_code == 200
+    shelf = client.get("/api/projects").json()
+    assert next(p for p in shelf if p["id"] == project_id)["cover_image_id"] == images[0]
+    for asset_id in images:
+        assert client.delete(f"/api/media/{asset_id}").status_code == 409
+    with factory() as db:
+        archive = export_project_zip(db, project_id, owner_id=owner_id)
+        other = restore_project_zip(db, archive, owner_id=owner_id)
+        restored = [other.notebook["image_id"], other.notebook["cards"][0]["image_id"]]
+        assert not set(images).intersection(restored)
+        for image in restored:
+            assert db.get(models.MediaAsset, image).project_id == other.id
+        other_id = other.id
+    for image in restored:
+        assert client.get(f"/api/media/{image}").status_code == 200
+    data["version"] = 1
+    assert client.put(f"/api/projects/{other_id}/notebook", json=data).status_code == 422

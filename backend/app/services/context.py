@@ -203,6 +203,12 @@ def build_context(
     if outline:
         mandatory.append(_source("outline", project, "当前大纲", outline))
 
+    from .notebook import writing_notes
+
+    notebook_text = writing_notes(project, chapter)
+    if notebook_text:
+        mandatory.append(_source("notebook", project, "作者确认的文风与视角边界", notebook_text))
+
     project_summary = session.scalar(
         select(StorySummary)
         .where(

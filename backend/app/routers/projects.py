@@ -6,8 +6,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, defer
 
 from ..db import get_db, rebuild_search_index
 from ..models import (
@@ -17,6 +17,7 @@ from ..models import (
     CanonItem,
     ChangeSet,
     Chapter,
+    ChapterRevision,
     GenerationRun,
     Job,
     MemoryBuildRun,
@@ -130,12 +131,36 @@ def _attention_item(
 def list_projects(
     current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ) -> list[ProjectRead]:
-    projects = db.scalars(
-        select(Project)
+    rows = db.execute(
+        select(
+            Project,
+            Chapter.title,
+            func.substr(ChapterRevision.content, -150),
+            Project.notebook["cover"].as_string(),
+            Project.notebook["image_id"].as_string(),
+        )
+        .options(defer(Project.notebook))
+        .outerjoin(
+            Chapter,
+            (Chapter.id == Project.current_chapter_id) & (Chapter.project_id == Project.id),
+        )
+        .outerjoin(
+            ChapterRevision,
+            (ChapterRevision.id == Chapter.current_revision_id)
+            & (ChapterRevision.chapter_id == Chapter.id),
+        )
         .where(Project.owner_id == current_user.id)
         .order_by(Project.updated_at.desc())
-    ).all()
-    return [ProjectRead.model_validate(project) for project in projects]
+    )
+    result = []
+    for project, last_title, excerpt, cover, image_id in rows:
+        item = ProjectRead.model_validate(project)
+        item.last_title = last_title
+        item.last_excerpt = excerpt
+        item.cover = cover
+        item.cover_image_id = image_id
+        result.append(item)
+    return result
 
 
 @router.get("/{project_id}/attention")

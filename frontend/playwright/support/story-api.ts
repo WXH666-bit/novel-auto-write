@@ -405,6 +405,7 @@ export async function mockStoryApi(
     api_key_set: true,
   };
 
+  const notebooks = new Map<string, JsonRecord>();
   const getData = (projectId: string) => {
     const existing = dataByProject.get(projectId);
     if (existing) return existing;
@@ -423,6 +424,28 @@ export async function mockStoryApi(
     state.requests.push({ method, path, body });
     const parts = path.split("/").filter(Boolean);
 
+    if (parts[0] === "projects" && parts[2] === "notebook") {
+      const current = notebooks.get(parts[1]) ?? {version:0, cards:[], voice:"", outline:"", cover:"mist", viewpoints:{}, permissions:"draft"};
+      if (method === "PUT") {
+        notebooks.set(parts[1], {...(body as JsonRecord), version:Number(current.version)+1});
+      }
+      await json(route, notebooks.get(parts[1]) ?? current);
+      return;
+    }
+    if (parts[0] === "projects" && parts[2] === "editor") {
+      const { action, text } = body as JsonRecord;
+      const items = action === "rewrite"
+        ? [{title:"凝练", text:"林渡望向灯塔"}, {title:"迟疑", text:"林渡眯起眼睛"}]
+        : action === "check"
+          ? [{title:"时间疑点", text:"核对天亮的时刻", quote:String(text).slice(0,2)}]
+          : [{title:"潮汐", text:"向海港寻找线索"}];
+      await json(route, {items});
+      return;
+    }
+    if (parts[0] === "chapters" && parts[2] === "revisions") {
+      await json(route, [{id:"rev-old", revision_number:1,content:"雾港一片漆黑。", created_at:now,source_type:"manual"}]);
+      return;
+    }
     if (method === "OPTIONS") {
       await json(route, {}, 204);
       return;

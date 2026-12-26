@@ -6,6 +6,22 @@
 
 当前版本支持账号与完全私有的数据空间。每位用户只能看到自己的项目、章节、正典、任务、审核包、导入文件和模型配置。部署者可以选择“邮箱 + 密码并验证邮箱”或“用户名 + 密码、无需邮箱”两种登录模式。系统不内置 Demo 模型，新账号必须自行添加 Provider 并明确设为默认，才能开始生成。
 
+## 使用创作工作台
+
+在书架点击「继续创作」可以回到最近阅读的章节。目录上方点击封面可换装帧或上传图片。章节位置、光标、排版和侧栏宽度按账号与作品保存在本机浏览器。
+
+| 工作区 | 主要操作 |
+| --- | --- |
+| 写作 | 点章名旁的笔改名，选中正文试写或检查逻辑。修改候选后点「采用这版」，可在下一次编辑前撤销。按 F9 进入或退出专注模式。 |
+| 构思 | 拖动场景，或点卡片上的移动按钮再点目标格。确认后只移动计划。灵感板可附图，剧情推演可以转成场景，文风由作者确认后保存。 |
+| 世界 | 维护人物卷宗、地点、物件和规则，查看已确认的正典与待复核资料。 |
+| 脉络 | 拖动章节滑块，对照故事真相、人物所知、读者所知与刻意安排。相同起点、终点和标题的关系按章节显示当时状态。 |
+| 校样 | 对照当前稿和历史修订，恢复为新草稿，处理全书 Diff 或导出项目 ZIP。 |
+
+右栏可切换对话、旁批、资料和任务。手机上从底部「内容」与「Agent」切换。旁批提供逐字匹配的引文时可跳到原文。标成「有意为之」并保存后，可重新核对。选区试写需要确认，章节对话可在「排版与权限」选择仅建议、预览后自动写入或立即应用整批，默认沿用预览后自动写入。全书协作始终需要确认，批内有冲突会撤销整批写入。
+
+构思卡片、封面、视角、已采用的文风及作品权限随项目保存和备份。灵感、未采用的推演、大纲草案和未来计划不自动送入正文生成。场景计划匹配章节后以未发生计划提供给模型。文风分析只在点击分析时提交选中的样章或本次改稿示例，结果加入草稿后还需保存才能生效。
+
 ## 连续性与隔离保证
 
 - 正文修订只追加、不覆盖；每条事实保留章节、修订、原文范围和摘录。
@@ -89,6 +105,8 @@ $env:PYTHONPATH = "backend"
 
 ## 添加模型 Provider
 
+使用商汤日日新时，进入「模型设置」新增连接，点击「填入 SenseNova 配置」，再填入自己的密钥。预设模型为 `sensenova-6.9-flash`。Chat Completions 的地址可以填 `https://token.sensenova.cn/v1` 或完整的 `https://token.sensenova.cn/v1/chat/completions`。公网部署仍需将 `token.sensenova.cn` 加入允许列表。
+
 支持三种固定协议：
 
 - `chat_completions`：OpenAI 兼容的 `POST /v1/chat/completions`；
@@ -163,6 +181,17 @@ CI 分别执行 SQLite 测试和 MySQL 8.4 集成测试。覆盖认证、CSRF、
 Zhanghui stores novel prose, character states, world rules, timelines, relationships, items, plot threads, foreshadowing, and review records as traceable story canon. A draft and its canon updates take effect in the same transaction only after the user reviews and accepts them. Rejected drafts do not contaminate subsequent memory.
 
 The current version supports accounts with fully private data spaces. Each user can access only their own projects, chapters, canon, tasks, review packages, imported files, and model configurations. Deployers can choose either verified email and password authentication or username and password authentication without email. There is no built-in demo model: new users must add a provider and explicitly set it as the default before generating content.
+
+### Using the writing desk
+
+On the bookshelf, resume your last chapter or switch to the list view. The browser remembers the chapter, cursor, typography and panel layout separately for each account and book.
+
+- **Writing** lets you rename chapters, try alternative wording on a selection and review notes against source passages. Applying a rewrite requires your confirmation. F9 toggles focus mode.
+- **Planning** includes a scene board, image notes, hypothetical branches, a style guide and an outline. Moving a scene changes the plan only. Ideas, speculative branches, outline drafts and future plans stay out of generation context. The model sees saved style guidance and scene plans for the relevant chapter.
+- **World** contains characters, settings and canon. **Threads** tracks relationships and what readers and characters know at a given chapter.
+- **Proof** compares revisions, restores a previous version as a new draft, reviews book-wide edits and exports a project ZIP.
+
+Use the right panel for conversations, editorial notes, references and tasks. Chapter conversations default to automatic application after preview. The formatting menu also offers suggestions only and immediate batch application. Book-wide changes require explicit approval. A conflict rolls back the batch. Backups include the notebook and its media.
 
 ### Continuity and Isolation Guarantees
 
@@ -246,6 +275,8 @@ $env:PYTHONPATH = "backend"
 The command does not rewrite project, chapter, revision, or canon content, so content hashes remain unchanged. If legacy projects include original imported files, these are safely moved into the new tenant directory at `uploads/<user_id>/<project_id>/`. Legacy system credentials stored under a bare `provider_id` are also atomically renamed to `user_id:provider_id`. Run the command as the original service's operating system account so it can access the same credential store. A consistent SQLite snapshot is created automatically before migration.
 
 ### Adding a Model Provider
+
+For SenseNova, use the preset when creating a connection and supply your own key. It selects sensenova-6.9-flash. Both https://token.sensenova.cn/v1 and the full Chat Completions endpoint are accepted. Public deployments must allow token.sensenova.cn in NOVEL_ALLOWED_PROVIDER_HOSTS.
 
 Three fixed protocols are supported:
 

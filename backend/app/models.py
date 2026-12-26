@@ -84,6 +84,8 @@ class Project(Base):
     must_not_happen: Mapped[list[Any]] = mapped_column(JSON, default=list, nullable=False)
     hard_constraints: Mapped[list[Any]] = mapped_column(JSON, default=list, nullable=False)
     outline: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    notebook: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    notebook_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     canon_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     memory_epoch: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     needs_rebuild: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

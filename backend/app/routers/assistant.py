@@ -1281,6 +1281,7 @@ def _is_global_assistant_batch(db: Session, proposals: list[Proposal]) -> bool:
 def _apply_batch_for_project(
     db: Session, project: Project, payload: ProposalBatchRequest, current_user: User
 ) -> dict[str, Any]:
+    db.refresh(project, with_for_update=True)
     proposals = _project_proposals(db, project, payload.proposal_ids)
     global_batch = _is_global_assistant_batch(db, proposals)
     affected_chapter_ids = {
@@ -1300,29 +1301,33 @@ def _apply_batch_for_project(
                 expected_version=payload.expected_versions.get(str(proposal.id)),
                 expected_memory_epoch=expected_epoch,
                 reason=payload.reason,
+                commit=False,
             )
         except RuntimeError as exc:
+            failed_id = proposal.id
+            db.rollback()
             raise HTTPException(
                 status_code=409,
                 detail={
                     "code": "proposal_conflict",
                     "message": str(exc),
-                    "applied_ids": [item.id for item in applied],
-                    "conflict_id": proposal.id,
+                    "applied_ids": [],
+                    "conflict_id": failed_id,
                 },
             ) from exc
         except (LookupError, ValueError) as exc:
+            failed_id = proposal.id
+            db.rollback()
             raise HTTPException(
                 status_code=409,
                 detail={
                     "code": "proposal_invalid",
                     "message": str(exc),
-                    "applied_ids": [item.id for item in applied],
-                    "conflict_id": proposal.id,
+                    "applied_ids": [],
+                    "conflict_id": failed_id,
                 },
             ) from exc
         applied.append(ProposalRead.model_validate(result))
-        db.refresh(project)
     memory_run = None
     if global_batch:
         chapters = (
@@ -1370,7 +1375,7 @@ def _apply_batch_for_project(
             commit=False,
         )
         memory_run = created.run
-        db.commit()
+    db.commit()
     result_payload = {
         "status": "applied",
         "project_id": project.id,

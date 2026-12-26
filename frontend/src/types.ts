@@ -3,6 +3,10 @@ export type LedgerTab = "canon" | "timeline" | "threads" | "foreshadowing";
 export type StartMode = "blank" | "import" | "setup";
 export type StudioMode =
   | "manuscript"
+  | "planning"
+  | "threads"
+  | "world"
+  | "proof"
   | "characters"
   | "story-map"
   | "global-diff"
@@ -55,6 +59,10 @@ export interface Project {
   needs_rebuild?: boolean;
   updated_at?: string;
   cover_mark?: string;
+  cover?: "mist" | "stars" | "peaks" | "dusk";
+  cover_image_id?: string;
+  last_excerpt?: string;
+  last_title?: string;
   source?: "local" | "imported";
   summary_status?: SummaryStatus;
 }

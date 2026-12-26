@@ -21,3 +21,4 @@ data/uploads/
 *.log
 .env
 .codex-integration-qa/
+/tests/tmp/

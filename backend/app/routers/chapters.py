@@ -432,6 +432,8 @@ def update_chapter(
         db.add(revision)
         db.flush()
         chapter.current_revision_id = revision.id
+        project.current_chapter_id = chapter.id
+        project.updated_at = utcnow()
     index_chapters = [chapter.id] if {"title", "summary"}.intersection(values) else []
     index_canon = []
     if (content_changed and was_confirmed) or order_changed:
@@ -557,6 +559,7 @@ def list_revisions(
     chapter_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    newest: bool = False,
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=100, ge=1, le=200),
 ) -> list[ChapterRevisionRead]:
@@ -564,7 +567,7 @@ def list_revisions(
     revisions = db.scalars(
         select(ChapterRevision)
         .where(ChapterRevision.chapter_id == chapter.id)
-        .order_by(ChapterRevision.revision_number)
+        .order_by(ChapterRevision.revision_number.desc() if newest else ChapterRevision.revision_number)
         .offset(offset)
         .limit(limit)
     ).all()

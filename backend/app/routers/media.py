@@ -165,6 +165,11 @@ def delete_media(
     asset = _asset(db, asset_id, current_user)
     if db.scalar(select(Character.id).where(Character.image_media_id == asset.id)) is not None:
         raise HTTPException(status_code=409, detail="该图片仍被人物卡片使用")
+    book = db.scalar(select(Project.notebook).where(Project.id == asset.project_id)) or {}
+    if book.get("image_id") == asset.id or any(
+        card.get("image_id") == asset.id for card in book.get("cards", [])
+    ):
+        raise HTTPException(status_code=409, detail="该图片仍被封面或构思卡片使用")
     try:
         path = absolute_path(asset.storage_key)
     except MediaValidationError:

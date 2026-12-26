@@ -1962,6 +1962,28 @@ def _seed_character_proposals(
         return rows, base_epoch, versions
 
 
+def test_batch_conflict_rolls_back_all_siblings(api) -> None:
+    client, factory, owner_id = api
+    project = _new_project(client, "批量冲突")
+    rows, epoch, _ = _seed_character_proposals(factory, project["id"], owner_id)
+    first, last = sorted(rows, key=lambda p: (p.created_at, p.id))
+    result = client.post(
+        f"/api/projects/{project['id']}/assistant/proposals/apply-batch",
+        json={
+            "proposal_ids": [first.id, last.id],
+            "expected_memory_epoch": epoch,
+            "expected_versions": {last.id: last.base_version + 1},
+        },
+    )
+    assert result.status_code == 409
+    assert result.json()["detail"]["applied_ids"] == []
+    with factory() as db:
+        assert db.get(models.Project, project["id"]).memory_epoch == epoch
+        for row in rows:
+            assert db.get(models.Proposal, row.id).status == "proposed"
+            assert db.get(models.Character, row.target_id).role == "待定"
+
+
 def test_assistant_supports_individual_and_batch_proposal_application(api) -> None:
     client, factory, owner_id = api
     project = _new_project(client, "提案项目")
@@ -2297,7 +2319,7 @@ def test_minimal_0002_sqlite_migrates_to_story_workspace_head(tmp_path: Path) ->
         }
         with engine.connect() as connection:
             assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-                "20260903_0008"
+                "20260924_0009"
             )
     finally:
         engine.dispose()
@@ -2430,9 +2452,97 @@ def test_0005_story_graph_rows_are_backfilled_into_current_chapter(tmp_path: Pat
             )
             assert connection.execute(
                 text("SELECT version_num FROM alembic_version")
-                ).scalar_one() == "20260903_0008"
+                ).scalar_one() == "20260924_0009"
     finally:
         engine.dispose()
 
 
 __all__ = []
+
+
+def test_notebook_preserves_privacy_version_and_backup(api) -> None:
+    from backend.app.services.exports import export_project_zip, restore_project_zip
+    from backend.app.services.notebook import writing_notes
+
+    client, factory, owner_id = api
+    project_id = _new_project(client)["id"]
+    root = f"/api/projects/{project_id}/notebook"
+    data = client.get(root).json()
+    data.update(voice="短句", viewpoints={"2": "林渡"}, cards=[
+        {"kind": "idea", "id": "a", "title": "草案勿用"},
+        {"kind": "branch", "id": "b", "title": "分支勿用"},
+        {"kind": "knows", "id": "c", "subject": "闻潮", "title": "秘密"},
+        {"kind": "knows", "id": "d", "subject": "林渡", "title": "断口"},
+        {"kind": "truth", "id": "e", "chapter": 3, "title": "未来"},
+        {"kind": "intent", "id": "f", "chapter": 1, "until": 1, "title": "已过期"},
+    ])
+    saved = client.put(root, json=data)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["version"] == 1
+    assert client.put(root, json=data).status_code == 409
+    assert client.get("/api/projects/foreign/notebook").status_code == 404
+    assert client.get(root).json() == saved.json()
+    with factory() as db:
+        zipped = export_project_zip(db, project_id, owner_id=owner_id)
+        other = restore_project_zip(db, zipped, owner_id=owner_id)
+        assert other.notebook == db.get(models.Project, project_id).notebook
+        notes = writing_notes(other, models.Chapter(chapter_number=2))
+        assert "短句" in notes and "断口" in notes
+        assert not any(word in notes for word in ["勿用", "秘密", "未来", "已过期"])
+
+
+def test_editor_validates_target_and_never_updates_chapters(api, monkeypatch) -> None:
+    from backend.app.services import notebook
+
+    client, factory, owner_id = api
+    project_id = _new_project(client)["id"]
+    endpoint = f"/api/projects/{project_id}/editor"
+    chapter = client.post(f"/api/projects/{project_id}/chapters", json={
+        "title": "灯火", "content": "林渡看灯。", "chapter_number": 1,
+    }).json()
+    other_id = _new_project(client, "另一本")["id"]
+    payload = {"action": "rewrite", "text": "林渡看灯。", "chapter_id": chapter["id"]}
+    assert client.post(f"/api/projects/{other_id}/editor", json=payload).status_code == 404
+
+    class Editor:
+        async def structured(self, messages, schema, role):
+            return {"items": [{"title": "留白", "text": "林渡抬眼。", "quote": "虚构", "source": "虚构"}]}, None
+
+    monkeypatch.setattr(notebook, "provider_for", lambda _: Editor())
+    result = client.post(endpoint, json=payload)
+    assert result.status_code == 200, result.text
+    assert result.json()["items"] == [{"title": "留白", "text": "林渡抬眼。"}]
+    payload["text"] = "　　林渡看灯。\n"
+    indented = client.post(endpoint, json=payload)
+    assert indented.json()["items"][0]["text"] == "　　林渡抬眼。\n"
+    with factory() as db:
+        assert db.scalar(select(func.count(models.ChapterRevision.id)).where(
+            models.ChapterRevision.chapter_id == chapter["id"]
+        )) == 1
+
+
+def test_proof_versions_can_page_backwards(api) -> None:
+    client, _, _ = api
+    pid = _new_project(client)["id"]
+    chapter = client.post(f"/api/projects/{pid}/chapters", json={
+        "title": "林渡", "content": "原稿", "chapter_number": 1,
+    }).json()
+    endpoint = "/api/chapters/" + chapter["id"]
+    result = client.patch(endpoint, json={
+        "expected_revision_id": chapter["current_revision_id"], "content": "新稿",
+    })
+    assert result.status_code == 200
+    title = next(p for p in client.get("/api/projects").json() if p["id"] == pid)
+    assert title["last_excerpt"] == "新稿"
+    assert client.get(endpoint + "/revisions?newest=true&limit=1").json()[0]["content"] == "新稿"
+    assert client.get(endpoint + "/revisions?limit=1").json()[0]["content"] == "原稿"
+
+
+def test_sensenova_endpoint_is_not_doubled() -> None:
+    from backend.app.routers.providers import _base_url_for
+    from backend.app.services.providers import _base_url
+
+    root = "https://token.sensenova.cn/v1"
+    for url in (root, root + "/chat/completions", root + "/chat/completions/"):
+        assert _base_url_for("chat_completions", url) == root
+        assert _base_url({"base_url": url, "protocol": "chat_completions"}) == root + "/"

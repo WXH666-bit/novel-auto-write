@@ -1721,6 +1721,10 @@ export function normalizeProject(value: unknown): Project {
       source.needs_rebuild ?? source.needsRebuild ?? false,
     ),
     updated_at: String(source.updated_at ?? source.updatedAt ?? ""),
+    cover: source.cover as Project["cover"],
+    cover_image_id: source.cover_image_id ? String(source.cover_image_id) : undefined,
+    last_excerpt: String(source.last_excerpt || ""),
+    last_title: String(source.last_title || ""),
     cover_mark: String(source.cover_mark ?? source.coverMark ?? "章"),
     source: source.source === "imported" ? "imported" : "local",
     summary_status: String(
@@ -3049,4 +3053,8 @@ function textList(value: unknown): string[] {
       .filter(Boolean);
   }
   return [];
+}
+
+export function studioImageUrl(id: string) {
+  return API_ROOT + "/media/" + encodeURIComponent(id);
 }

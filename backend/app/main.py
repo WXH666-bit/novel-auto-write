@@ -41,6 +41,7 @@ from .routers.generations import router as generations_router
 from .routers.imports import router as imports_router
 from .routers.media import router as media_router
 from .routers.memory import router as memory_router
+from .routers.notebook import router as notebook_router
 from .routers.preferences import router as preferences_router
 from .routers.projects import router as projects_router
 from .routers.providers import router as providers_router
@@ -161,6 +162,7 @@ app.include_router(characters_router)
 app.include_router(imports_router)
 app.include_router(media_router)
 app.include_router(memory_router)
+app.include_router(notebook_router)
 app.include_router(preferences_router)
 app.include_router(providers_router)
 app.include_router(generations_router)
