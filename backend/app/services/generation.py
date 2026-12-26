@@ -205,11 +205,15 @@ def _provider_profile(session: Session, project: Any, provider_id: str | None = 
     Demo fallback.  This function is called before chapter/job creation.
     """
 
-    from ..models import ProviderProfile, User
-
     owner_id = getattr(project, "owner_id", None)
     if not owner_id:
         raise ProviderRequired("项目尚未绑定用户，无法选择模型 Provider")
+    return user_provider_profile(session, owner_id, provider_id)
+
+
+def user_provider_profile(session: Session, owner_id: str, provider_id: str | None) -> Any:
+    from ..models import ProviderProfile, User
+
     chosen_id = str(provider_id or "").strip() or None
     if chosen_id is None:
         user = session.get(User, owner_id)

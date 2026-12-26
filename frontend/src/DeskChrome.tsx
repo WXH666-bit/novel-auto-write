@@ -1,6 +1,8 @@
 import { useId, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   BookOpenCheck,
+  Check,
   Feather,
   FolderOpen,
   Globe,
@@ -18,7 +20,8 @@ import {
   Waypoints,
   X,
 } from "lucide-react";
-import { studioImageUrl } from "./api";
+import type { GuideAction } from "./writingGuide";
+import { studioImageUrl, updateProject } from "./api";
 import { coverFor, uploadImage, type Cover, type Desk } from "./desk";
 import type { Project, StudioMode } from "./types";
 
@@ -30,7 +33,17 @@ const sections = [
   ["proof", "校样", BookOpenCheck],
 ] as const;
 
-export function WorkspaceTabs({ mode, change }: { mode: StudioMode; change: (mode: StudioMode) => void }) {
+export function WorkspaceTabs({
+  mode,
+  change,
+  simple,
+}: {
+  mode: StudioMode;
+  change: (mode: StudioMode) => void;
+  simple: boolean;
+}) {
+  const [expanded, expand] = useState(false);
+  const compact = simple && mode === "manuscript" && !expanded;
   const active =
     mode === "story-map"
       ? "threads"
@@ -41,7 +54,7 @@ export function WorkspaceTabs({ mode, change }: { mode: StudioMode; change: (mod
           : mode;
   return (
     <nav className="desk-spaces" aria-label="创作空间">
-      {sections.map(([key, label, Icon]) => (
+      {(compact ? sections.slice(0, 1) : sections).map(([key, label, Icon]) => (
         <button
           key={key}
           aria-pressed={active === key}
@@ -54,6 +67,12 @@ export function WorkspaceTabs({ mode, change }: { mode: StudioMode; change: (mod
           {label}
         </button>
       ))}
+      {compact && (
+        <button type="button" onClick={() => expand(true)}>
+          <FolderOpen size={15} />
+          创作工具
+        </button>
+      )}
     </nav>
   );
 }
@@ -184,6 +203,17 @@ export function BookArt({
 
 export function BookHeader({ d }: { d: Desk }) {
   const [options, setOptions] = useState(false);
+  const cache = useQueryClient();
+  const rename = useMutation({
+    mutationFn: (title: string) => updateProject(d.project.id, { title }),
+    onSuccess: (saved) => {
+      cache.setQueryData<Project[]>(["projects"], (books) =>
+        books?.map((book) => (book.id === saved.id ? { ...book, title: saved.title } : book)),
+      );
+      setOptions(false);
+    },
+    onError: (error) => d.notify("error", error.message || "保存书名失败"),
+  });
   const [busy, setBusy] = useState(false);
   return (
     <>
@@ -191,6 +221,8 @@ export function BookHeader({ d }: { d: Desk }) {
         type="button"
         className="jacket-button"
         aria-label={"更换封面 · " + d.project.title}
+        title="编辑书名和封面"
+        aria-expanded={options}
         onClick={() => setOptions((v) => !v)}
       >
         <BookArt project={d.project} cover={d.book.cover} image={d.book.image_id} />
@@ -200,6 +232,27 @@ export function BookHeader({ d }: { d: Desk }) {
       </button>
       {options && (
         <div className="jacket-choices">
+          <form
+            className="jacket-title"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const title = String(new FormData(e.currentTarget).get("title") || "").trim();
+              if (title && title !== d.project.title && !rename.isPending) rename.mutate(title);
+            }}
+          >
+            <input
+              name="title"
+              aria-label="书名"
+              placeholder="输入书名"
+              required
+              maxLength={255}
+              defaultValue={d.project.title === "未命名小说" ? "" : d.project.title}
+              readOnly={rename.isPending}
+            />
+            <button type="submit" title="保存书名" aria-label="保存书名" disabled={rename.isPending}>
+              <Check size={15} />
+            </button>
+          </form>
           {(["mist", "peaks", "stars", "dusk"] as Cover[]).map((key, i) => (
             <button
               key={key}
@@ -240,12 +293,14 @@ export function BookHeader({ d }: { d: Desk }) {
 export function DeskTools({
   d,
   pending,
-  onGenerate,
+  next,
+  onRewrite,
   onNew,
 }: {
   d: Desk;
   pending: number;
-  onGenerate: () => void;
+  next: GuideAction;
+  onRewrite: () => void;
   onNew: () => void;
 }) {
   const mode = d.mode;
@@ -274,22 +329,45 @@ export function DeskTools({
       <div className="desk-path">
         {mode === "manuscript" && (
           <>
-            <button className="desk-shortcut" onClick={() => d.setMode("characters")}>
-              <Users size={15} />
-              人物
-            </button>
-            <button className="desk-shortcut" onClick={() => d.setMode("story-map")}>
-              <Network size={15} />
-              故事图谱
-            </button>
-            <button onClick={onNew} title="新建稿纸" aria-label="新建稿纸">
+            {d.chapter && (
+              <button
+                className="desk-forward"
+                disabled={next.disabled}
+                title={next.note}
+                aria-label={next.label}
+                onClick={next.run}
+              >
+                <Sparkles size={15} />
+                <span>{next.label}</span>
+              </button>
+            )}
+            {d.content.trim() && (
+              <button
+                title={d.selection ? "试改选中的文字" : "试改本章正文"}
+                aria-label="改一改"
+                disabled={next.disabled || !!d.working}
+                onClick={onRewrite}
+              >
+                <PenLine size={15} />
+                <span>{d.selection ? "改选段" : "改一改"}</span>
+              </button>
+            )}
+            <button onClick={onNew} title="新建空白章" aria-label="新建稿纸">
               <Plus size={15} />
-              <span>新章</span>
+              <span>空白章</span>
             </button>
-            <button onClick={onGenerate} title="生成下一章" aria-label="生成下一章">
-              <Sparkles size={15} />
-              <span>生成</span>
-            </button>
+            {!(d.chapters.length === 1 && d.chapter?.status === "draft") && (
+              <>
+                <button className="desk-shortcut" onClick={() => d.setMode("characters")}>
+                  <Users size={15} />
+                  人物
+                </button>
+                <button className="desk-shortcut" onClick={() => d.setMode("story-map")}>
+                  <Network size={15} />
+                  故事图谱
+                </button>
+              </>
+            )}
           </>
         )}
         {mode !== "manuscript" && mode !== "story-map" && (

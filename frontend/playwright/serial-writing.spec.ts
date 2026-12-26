@@ -101,7 +101,7 @@ test("全书任务在自动模式下进入跨章会话", async ({ page }) => {
     .toMatchObject({ context_snapshot: { agent_mode: "global", chapter_id: null } });
 });
 
-async function packedDraft(page: Page, previousRequest?: string) {
+async function packedDraft(page: Page, previousRequest?: string, missingProvider = false) {
   const api = await mockStoryApi(page, { initialProjects: [storyProjectFixture] });
   const sections = ["岸上", "潮声", "回忆", "触礁", "归来"].map((title, i) => ({
     title,
@@ -124,6 +124,7 @@ async function packedDraft(page: Page, previousRequest?: string) {
   if (previousRequest) {
     const chat = {
       id: "old",
+      ...(missingProvider ? { provider_available: false, provider_profile_id: "removed" } : {}),
       project_id: "project-1",
       status: "idle",
       purpose: "global",
@@ -319,4 +320,16 @@ test("从原来的全书对话恢复上一条改稿要求，预览前不自动�
   await expect(button(page, "确认扩写 5 章")).toBeVisible();
   expect(reads[0]).toMatchObject({ instruction, first: 1, last: 5, target_words: 2000, refine: false });
   expect(writes).toHaveLength(0);
+});
+
+test("老对话原来的模型不可用时，在计划里另选一个，不自动提交", async ({ page }) => {
+  const { writes } = await packedDraft(page, "改一下前五章，每一章2000字左右", true);
+  await page.getByText("预览计划", { exact: true }).click();
+  const submit = button(page, "确认扩写 5 章");
+  await expect(submit).toBeDisabled();
+  await page.getByLabel("本次写作模型").selectOption("provider-2");
+  await expect(submit).toBeEnabled();
+  expect(writes).toHaveLength(0);
+  await submit.click();
+  await expect.poll(() => writes[0]).toMatchObject({ provider_id: "provider-2", count: 5 });
 });

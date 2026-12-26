@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { ArrowRight, Check, FileText, Loader2, PencilLine, Sparkles } from "lucide-react";
 import { apiRequest, createClientId } from "./api";
@@ -40,9 +40,9 @@ export function useManuscriptPlan(projectId: string) {
   });
 }
 
-type Props = { w: Writing; provider: string; onSubmitted: () => void };
+type Props = { w: Writing; provider: string; providerField: ReactNode; onSubmitted: () => void };
 
-export function ManuscriptPlan({ w, provider, onSubmitted }: Props) {
+export function ManuscriptPlan({ w, provider, providerField, onSubmitted }: Props) {
   const { data, error, isPending, variables } = w.inspect;
   if (!variables) return null;
   if (isPending)
@@ -55,6 +55,7 @@ export function ManuscriptPlan({ w, provider, onSubmitted }: Props) {
   if (error || !data)
     return (
       <>
+        {providerField}
         <p role="alert">{error?.message || "无法读取稿件，请重新分析。"}</p>
         <div className="serial-cta">
           {variables.refine && (
@@ -82,6 +83,7 @@ export function ManuscriptPlan({ w, provider, onSubmitted }: Props) {
       key={w.inspect.submittedAt}
       w={w}
       provider={provider}
+      providerField={providerField}
       onSubmitted={onSubmitted}
       data={data}
       input={variables}
@@ -92,6 +94,7 @@ export function ManuscriptPlan({ w, provider, onSubmitted }: Props) {
 function EditPlan({
   w,
   provider,
+  providerField,
   onSubmitted,
   data,
   input,
@@ -165,17 +168,16 @@ function EditPlan({
     ? "请先保存稿纸，再核对方案。"
     : stale
       ? "原稿已变化，请返回对话重新规划。"
-      : !split && !provider
-        ? "请先选择模型。"
-        : !split && (!Number.isInteger(+words) || +words < 200 || +words > 12000)
-          ? "每章目标为 200 至 12000 字。"
-          : !instruction.trim()
-            ? "请填写改稿要求。"
-            : parts.some((p) => !p.title.trim())
-              ? "章名不能为空。"
-              : "";
+      : !split && (!Number.isInteger(+words) || +words < 200 || +words > 12000)
+        ? "每章目标为 200 至 12000 字。"
+        : !instruction.trim()
+          ? "请填写改稿要求。"
+          : parts.some((p) => !p.title.trim())
+            ? "章名不能为空。"
+            : "";
+  const blocked = warning || (!split && !provider);
   function submit() {
-    if (warning || w.active || w.post.isPending || refine.isPending) return;
+    if (blocked || w.active || w.post.isPending || refine.isPending) return;
     const body = {
       mode,
       instruction: instruction.trim(),
@@ -367,6 +369,7 @@ function EditPlan({
           );
         })}
       </div>
+      {!split && providerField}
       {warning && <p role="alert">{warning}</p>}
       <div className="serial-actions ms-submit">
         {next && (
@@ -383,7 +386,7 @@ function EditPlan({
         <button
           className="serial-primary"
           type="button"
-          disabled={!!warning || w.post.isPending || w.active || refine.isPending}
+          disabled={!!blocked || w.post.isPending || w.active || refine.isPending}
           onClick={submit}
         >
           {next ? "拆分并规划续写" : "确认" + action + " " + count + " 章"}

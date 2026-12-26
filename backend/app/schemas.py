@@ -125,9 +125,12 @@ class ProjectCreate(BaseModel):
     outline: dict[str, Any] = Field(default_factory=dict)
     start_mode: Literal["blank", "setup", "import"] = "setup"
     first_chapter_title: str | None = Field(default=None, min_length=1, max_length=255)
+    opening: str | None = Field(default=None, min_length=1, max_length=10000)
 
     @model_validator(mode="after")
     def require_name(self) -> ProjectCreate:
+        if self.opening is not None and (self.start_mode != "blank" or not self.opening.strip()):
+            raise ValueError("开篇正文只能写入新建的第一张稿纸，且不能为空")
         if not (self.name or self.title):
             raise ValueError("name 或 title 至少提供一个")
         if not self.name:

@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef } from "react";
+import { useQuickConnect } from "./QuickConnect";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -15,7 +16,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { apiRequest, createClientId } from "./api";
-import type { Chapter } from "./types";
+import type { Chapter, ProviderProfile } from "./types";
 import type { WritingIntent, ManuscriptInput } from "./writingIntent";
 import { ManuscriptPlan, useManuscriptPlan, type ManuscriptTask } from "./ManuscriptPlan";
 
@@ -221,7 +222,17 @@ export function WritingSummary({ writing: w, onOpen }: { writing: Writing; onOpe
   );
 }
 
-function Prepare({ w, provider, onSubmitted }: { w: Writing; provider: string; onSubmitted: () => void }) {
+function Prepare({
+  w,
+  provider,
+  providerField,
+  onSubmitted,
+}: {
+  w: Writing;
+  provider: string;
+  providerField: ReactNode;
+  onSubmitted: () => void;
+}) {
   const intent = w.preview!;
   const [mode, setMode] = useState(intent.mode);
   const [count, setCount] = useState(String(intent.count));
@@ -247,15 +258,14 @@ function Prepare({ w, provider, onSubmitted }: { w: Writing; provider: string; o
       ? "目前只能从书末接写。"
       : !validCount
         ? "一次可创建 1 至 10 章。"
-        : serial && !provider
-          ? "请先选择可用模型。"
-          : serial && w.unsaved
-            ? "请先保存书末稿纸。"
-            : serial && (!Number.isInteger(+words) || +words < 200 || +words > 12000)
-              ? "每章目标为 200 至 12000 字。"
-              : "";
+        : serial && w.unsaved
+          ? "请先保存书末稿纸。"
+          : serial && (!Number.isInteger(+words) || +words < 200 || +words > 12000)
+            ? "每章目标为 200 至 12000 字。"
+            : "";
+  const blocked = warning || (serial && !provider);
   function submit() {
-    if (warning || w.post.isPending || w.active) return;
+    if (blocked || w.post.isPending || w.active) return;
     const body = {
       mode,
       count: +count,
@@ -342,6 +352,7 @@ function Prepare({ w, provider, onSubmitted }: { w: Writing; provider: string; o
           />
         </label>
       )}
+      {serial && providerField}
       {warning && (
         <p role="alert">
           {warning}{" "}
@@ -354,7 +365,7 @@ function Prepare({ w, provider, onSubmitted }: { w: Writing; provider: string; o
       )}
       <div className="serial-cta">
         <p>{serial ? "先生成章纲，确认后逐章写入草稿。" : "创建空白章节，不调用模型。"}</p>
-        <button className="serial-primary" disabled={!!warning || w.post.isPending || w.query.isPending}>
+        <button className="serial-primary" disabled={!!blocked || w.post.isPending || w.query.isPending}>
           {serial ? "生成章纲" : "创建空白稿纸"}
           <ArrowRight size={16} />
         </button>
@@ -628,13 +639,39 @@ function Progress({ w, t }: { w: Writing; t: Task }) {
 
 export function WritingPanel({
   writing: w,
-  provider,
+  provider: bound,
+  available,
   onSubmitted,
 }: {
   writing: Writing;
   provider: string;
+  available: ProviderProfile[];
   onSubmitted: () => void;
 }) {
+  const connect = useQuickConnect();
+  const [choice, setChoice] = useState("");
+  const provider = bound || available.find((item) => item.id === choice)?.id || "";
+  const providerField =
+    !bound &&
+    (available.length ? (
+      <label>
+        本次写作模型
+        <select value={provider} onChange={(event) => setChoice(event.target.value)}>
+          <option value="" disabled>
+            选择可用模型
+          </option>
+          {available.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.name} · {item.default_model}
+            </option>
+          ))}
+        </select>
+      </label>
+    ) : (
+      <button className="serial-primary" type="button" onClick={() => connect()}>
+        连接模型 <ArrowRight size={16} />
+      </button>
+    ));
   const preparing = w.preview && !w.active;
   const reading = !!w.inspect.variables && !w.active;
   return (
@@ -672,9 +709,14 @@ export function WritingPanel({
         {w.post.error && <p role="alert">{w.post.error.message}</p>}
         {w.query.isError && <p role="alert">进度读取失败，请刷新重试。</p>}
         {reading ? (
-          <ManuscriptPlan w={w} provider={provider} onSubmitted={w.preview ? () => {} : onSubmitted} />
+          <ManuscriptPlan
+            w={w}
+            provider={provider}
+            providerField={providerField}
+            onSubmitted={w.preview ? () => {} : onSubmitted}
+          />
         ) : preparing ? (
-          <Prepare w={w} provider={provider} onSubmitted={onSubmitted} />
+          <Prepare w={w} provider={provider} providerField={providerField} onSubmitted={onSubmitted} />
         ) : w.task ? (
           <Progress key={w.task.id + (w.task.stage === "plan" ? "plan" : "")} w={w} t={w.task} />
         ) : (

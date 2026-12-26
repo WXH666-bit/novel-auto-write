@@ -433,6 +433,7 @@ export async function createProject(
   input: Partial<Project> & {
     start_mode?: StartMode;
     first_chapter_title?: string;
+    opening?: string;
   },
 ): Promise<Project> {
   const payload = await apiRequest<unknown>("/projects", {

@@ -1,6 +1,8 @@
 import { WritingPanel, WritingSummary, useSerialWriting, type Writing } from "./SerialWriting";
 import { ContinuityArchive } from "./ContinuityArchive";
 import { chapterMention, discussion, hasBookScope, headingCount, manuscriptRequest, writingIntent, type WritingIntent } from "./writingIntent";
+import { nextWritingStep, type GuideAction } from "./writingGuide";
+import { useQuickConnect } from "./QuickConnect";
 import { AgentWelcome } from "./AgentWelcome";
 import { BookHeader, DeskTools, Divider } from "./DeskChrome";
 import { useDesk, type Notebook, type Panel } from "./desk";
@@ -2310,6 +2312,8 @@ function AgentLiveBuildRail({
 }
 
 function AgentDock({
+  guide,
+  onBusy,
   writing,
   activeContent,
   onEditorProvider,
@@ -2337,6 +2341,8 @@ function AgentDock({
   onMemoryRun,
 }: {
   writing: Writing;
+  guide?: GuideAction;
+  onBusy: (busy: boolean) => void;
   activeContent: string;
   onEditorProvider: (id: string) => void;
   hasLocalDraft: StoryStudioProps["hasLocalDraft"];
@@ -2367,6 +2373,7 @@ function AgentDock({
   const queryClient = useQueryClient();
   const [conversation, setConversation] =
     useState<AssistantConversation | null>(null);
+  const connect = useQuickConnect();
   const selectableProviders = useMemo(
     () =>
       assistantProviders.filter(
@@ -2432,7 +2439,7 @@ function AgentDock({
   const [liveOutputStarted, setLiveOutputStarted] = useState(false);
   const [busyProposal, setBusyProposal] = useState("");
   const [notice, setNotice] = useState(
-    autoOpen ? "Agent 已就位，可以从右侧开始描述你的想法。" : "",
+    autoOpen && defaultAssistantProvider ? "可以从人物、背景或故事主线开始聊。" : "",
   );
   const [historyOpen, setHistoryOpen] = useState(false);
   const closeHistory = () => {
@@ -2465,6 +2472,7 @@ function AgentDock({
     status === "running" ||
     status === "streaming" ||
     (status === "reconnecting" && Boolean(currentRunId));
+  useEffect(() => { onBusy(agentIsBusy); }, [agentIsBusy, onBusy]);
   useEffect(() => {
     followProposalRef.current = onFollowProposal;
   }, [onFollowProposal]);
@@ -3234,7 +3242,7 @@ function AgentDock({
       !currentConversation?.id &&
       !(selectedProviderId || defaultAssistantProvider?.id)
     ) {
-      setNotice("尚未配置可用模型，请先到工作室设置中添加并启用模型。");
+      connect();
       return;
     }
     const mentioned = /(?:参考|参照|根据|沿用|对照|模仿|回顾)\s*第/.test(content)
@@ -3676,7 +3684,7 @@ function AgentDock({
     : (selectedProvider || defaultAssistantProvider)?.capabilities?.vision === true;
   const providerSelectValue = hasConversationProvider
     ? conversation?.provider_profile_id ||
-      (conversationProviderUnavailable ? "__unavailable__" : selectedProviderId)
+      (conversationProviderUnavailable ? "__unavailable__" : selectedProviderId || defaultAssistantProvider?.id || "")
     : selectedProviderId || defaultAssistantProvider?.id || "";
   const imageId =
     workMode === "chapter" && target.type === "character" && character?.portrait
@@ -3771,7 +3779,7 @@ function AgentDock({
               ? "实时连接暂时中断，正在等待恢复。"
               : agentIsBusy
                 ? "Agent 正在处理当前请求…"
-                : "Agent 已就位");
+                : selectableProviders.length ? "Agent 已就位" : "可以自己写，也可以连接模型。");
   const showNotice = agentRailTone !== "idle" || Boolean(notice);
   const ScopeIcon =
     workMode === "global"
@@ -3785,7 +3793,7 @@ function AgentDock({
   return (
     <aside className={`agent-dock ${mobileVisible ? "" : "mobile-panel-hidden"}`} data-writing={writing.visible}>
       {(writing.visible || writing.active) && (
-        <WritingPanel writing={writing} provider={boundProviderIsSelectable ? providerSelectValue : ""}
+        <WritingPanel writing={writing} available={selectableProviders} provider={boundProviderIsSelectable ? providerSelectValue : ""}
           onSubmitted={() => {setMessage(""); setAllowImage(false);}}/>
       )}
       <header className="agent-toolbar">
@@ -3999,6 +4007,7 @@ function AgentDock({
               target={target.type}
               hasChapter={Boolean(activeChapter)}
               available={quickPromptVisibility}
+              next={automatic && !writing.active && !globalPending.length ? guide : undefined}
               onChoose={insertPrompt}
             />
           ) : (
@@ -4085,7 +4094,7 @@ function AgentDock({
         )}
         {automatic && !writing.active && !globalPending.length && !agentIsBusy && activeChapter?.status === "draft" &&
           activeChapter.revision_id && activeContent.trim() && (
-            packedDraft || /稿件|原稿|章节|拆|分章|梗概|大纲|章纲|每一?章|几章|段落|片段/.test(message)) && (
+            (packedDraft && (!guide || !!draftInstructions)) || /稿件|原稿|章节|拆|分章|梗概|大纲|章纲|每一?章|几章|段落|片段/.test(message)) && (
           <button type="button" className="ms-trigger" onClick={() => {
             const next = writingIntent(draftInstructions);
             if (packedDraft && next?.mode === "serial" && !manuscriptRequest(draftInstructions, activeChapter, chapters, draftHeadings)) planContinuation(next);
@@ -4127,7 +4136,11 @@ function AgentDock({
           disabled={globalPending.length > 0}
         />
         <div className="agent-compose-bar">
-          <label className="agent-provider" title={effectiveProviderLabel}>
+          {selectableProviders.length === 0 ? (
+            <button className="leaf-connect-trigger" type="button" onClick={() => connect()}>
+              <Sparkles size={14} />连接模型
+            </button>
+          ) : <label className="agent-provider" title={effectiveProviderLabel}>
             <Sparkles size={14} />
             <span aria-hidden="true">
               {conversationProviderUnavailable
@@ -4156,7 +4169,7 @@ function AgentDock({
                 </option>
               ))}
             </select>
-          </label>
+          </label>}
           {canSeeImage && (
             <span className="agent-vision" title="模型支持看图" role="img" aria-label="模型支持看图">
               <Eye size={15} />
@@ -4269,6 +4282,7 @@ export default function StoryStudio({
   });
   const characters = charactersQuery.data || [];
   const [editorProvider, setEditorProvider] = useState("");
+  const [chatBusy, setChatBusy] = useState(false);
   const d = useDesk({
     userId, project, chapters, chapter: activeChapter, content: activeContent,
     provider: editorProvider || assistantProvider?.id, change: onContentChange, open: onChapter, mode,
@@ -4687,14 +4701,98 @@ export default function StoryStudio({
         : { type: "project", id: project.id },
     [editing?.id, graphTarget, mode, project.id],
   );
+  const headings = useMemo(() => headingCount(activeContent), [activeContent]);
+  const step = nextWritingStep(activeChapter, chapters, activeContent, headings);
+  const simple = mode === "manuscript" && activeChapter?.status === "draft" && chapters.length === 1;
+  const busy = !!(
+    chatBusy ||
+    d.working ||
+    manuscriptAgentDraft ||
+    (!activeChapter && chapters.length) ||
+    globalDiffProposals.length
+  );
+  const organize = (rewrite = false) => {
+    const request = manuscriptRequest(
+      rewrite ? "根据原稿，保留情节和人物关系，逐章修订。" : "只拆分原文。",
+      activeChapter,
+      chapters,
+      headings,
+      true,
+    );
+    if (!request) return;
+    if (hasLocalDraft(request.chapter_id)) {
+      notifyFallback(onNotice, "info", "稿纸正在保存，请保存后再核对分章。");
+      return;
+    }
+    d.panel("chat");
+    writing.planDraft(request, editorProvider || assistantProvider?.id || "");
+  };
+  const guide: GuideAction = writing.active
+    ? {
+        label: "查看写作进度",
+        note: "继续上次的写作任务",
+        run: () => {
+          d.panel("chat");
+          writing.show(true);
+        },
+      }
+    : {
+        ...step,
+        disabled: busy,
+        run: () => {
+          if (busy) return;
+          switch (step.kind) {
+            case "blank":
+              onCreateChapter();
+              break;
+            case "open":
+              d.goto(step.next);
+              break;
+            case "tasks":
+              d.panel("tasks");
+              break;
+            case "split":
+              organize();
+              break;
+            case "next":
+              d.panel("chat");
+              writing.start({
+                mode: "serial",
+                count: 1,
+                after_number: activeChapter!.number,
+                target_words: project.target_word_count || 2000,
+                instruction: "接着前文，推进尚未解决的情节。",
+              });
+              break;
+            case "begin":
+            case "append":
+              void d.run(
+                "continue",
+                step.kind === "begin" ? "从本章开场写起。" : "不复述上文，自然接写一段。",
+              );
+              break;
+          }
+        },
+      };
+  const rewrite = () => {
+    if (writing.active) {
+      guide.run();
+      return;
+    }
+    if (step.kind === "split" && !d.selection) {
+      organize(true);
+      return;
+    }
+    void d.run("rewrite", "在保留人物、事实和叙事视角的前提下，改善节奏与措辞。");
+  };
   return (
     <LayoutGroup>
-      <div className={["studio-page z-desk", "mode-"+mode, d.focus && "in-focus",
+      <div className={["studio-page z-desk",simple&&"first-chapter", "mode-"+mode, d.focus && "in-focus",
         d.menu && "menu-open", !d.prefs.left && "rail-closed", !d.prefs.right && "dock-closed",
       ].filter(Boolean).join(" ")}
         data-tone={d.prefs.theme}
         style={{"--rail":d.prefs.rail+"px","--dock":d.prefs.dock+"px"} as CSSProperties}>
-        <DeskTools d={d} pending={globalDiffProposals.length} onGenerate={onGenerate} onNew={onCreateChapter} />
+        <DeskTools d={d} pending={globalDiffProposals.length} next={guide} onRewrite={rewrite} onNew={onCreateChapter} />
         {d.bookError && <button className="desk-failure" onClick={d.reload}>构思数据未能载入，点击重试</button>}
         {d.menu && <button className="desk-scrim" aria-label="关闭目录" onClick={()=>d.setMenu(false)} />}
         <div className="studio-layout">
@@ -5011,6 +5109,8 @@ export default function StoryStudio({
             </nav>
             <div className="desk-chat" hidden={d.prefs.panel!=="chat"}>
               <AgentDock
+                guide={mode === "manuscript" && activeChapter?.status === "draft" ? guide : undefined}
+                onBusy={setChatBusy}
                 writing={writing}
                 activeContent={activeContent}
                 onEditorProvider={setEditorProvider}

@@ -1,3 +1,4 @@
+import type { GuideAction } from "./writingGuide";
 import { useId } from "react";
 import {
   ArrowUpLeft,
@@ -16,7 +17,7 @@ import {
 } from "lucide-react";
 import type { AgentTarget, AgentWorkMode } from "./types";
 
-function PaperBoat() {
+export function PaperBoat() {
   const id = useId();
   return (
     <svg className="agent-lake" viewBox="0 0 230 106" fill="none" aria-hidden="true">
@@ -131,7 +132,9 @@ export function AgentWelcome({
   hasChapter,
   available,
   onChoose,
+  next,
 }: {
+  next?: GuideAction;
   mode: AgentWorkMode;
   target: AgentTarget["type"];
   hasChapter: boolean;
@@ -143,13 +146,24 @@ export function AgentWelcome({
       <PaperBoat />
       <h2>和 Agent 一起写</h2>
       <div className="agent-starters" role="group" aria-label="快捷提问">
-        {starters(mode, target, hasChapter, available).map(([Icon, label, prompt]) => (
-          <button key={label} type="button" onClick={() => onChoose(prompt)} title={prompt}>
-            <Icon size={16} strokeWidth={1.65} />
-            {label}
-            <ArrowUpLeft size={15} strokeWidth={1.6} />
-          </button>
-        ))}
+        {next?.prompt ? (
+          <div className="leaf-next">
+            <p>{next.note}</p>
+            <button type="button" disabled={next.disabled} onClick={() => onChoose(next.prompt!.text)}>
+              <Feather size={15} />
+              {next.prompt.label}
+              <ArrowUpLeft size={15} />
+            </button>
+          </div>
+        ) : (
+          starters(mode, target, hasChapter, available).map(([Icon, label, prompt]) => (
+            <button key={label} type="button" onClick={() => onChoose(prompt)} title={prompt}>
+              <Icon size={16} strokeWidth={1.65} />
+              {label}
+              <ArrowUpLeft size={15} strokeWidth={1.6} />
+            </button>
+          ))
+        )}
       </div>
     </section>
   );

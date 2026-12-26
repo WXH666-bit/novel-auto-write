@@ -92,7 +92,7 @@ async def preview_edit(
         )
         if chapter is None:
             raise HTTPException(404, "章节不存在")
-    if payload.action in {"rewrite", "check"} and chapter is None:
+    if payload.action in {"rewrite", "check", "continue"} and chapter is None:
         raise HTTPException(422, "请先选择章节")
     try:
         profile = _provider_profile(db, project, payload.provider_id)

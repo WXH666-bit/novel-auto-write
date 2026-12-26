@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest, apiErrorCode, createClientId } from "./api";
+import { useQuickConnect } from "./QuickConnect";
 import type { Chapter, Project, StudioMode } from "./types";
 
 export const cardNames = {
@@ -53,7 +54,7 @@ export type Advice = {
   chapter_id?: string;
   revision_id?: string;
 };
-export type EditorAction = "rewrite" | "check" | "voice" | "branch" | "learn";
+export type EditorAction = "continue" | "rewrite" | "check" | "voice" | "branch" | "learn";
 export type Panel = "chat" | "notes" | "refs" | "tasks";
 export type DeskPrefs = {
   theme: "paper" | "warm" | "night" | "white";
@@ -173,6 +174,7 @@ type Trial = { origin: Selection; action: EditorAction; items: Advice[]; chosen:
 export type Decision = { from: string; result: string; choice: string };
 
 export function useDesk(input: DeskInput) {
+  const connect = useQuickConnect();
   const { project, userId, chapter, content, notify } = input;
   const cache = useQueryClient();
   const [prefs, setPrefs] = useState(() => readPrefs(userId, project.id));
@@ -307,9 +309,10 @@ export function useDesk(input: DeskInput) {
     instruction = "",
     range?: Selection,
     sample_ids?: string[],
+    provider = input.provider,
   ) => {
     if (working) return null;
-    if (input.provider === "__unavailable__") {
+    if (provider === "__unavailable__") {
       notify("warning", "请在对话中选择可用的模型");
       return null;
     }
@@ -330,7 +333,7 @@ export function useDesk(input: DeskInput) {
           text,
           instruction,
           chapter_id: chapter?.id,
-          provider_id: input.provider || undefined,
+          provider_id: provider || undefined,
           sample_ids,
           before: range?.source.slice(Math.max(0, range.start - 1200), range.start),
           after: range?.source.slice(range.end, range.end + 1200),
@@ -346,12 +349,35 @@ export function useDesk(input: DeskInput) {
       setWorking(null);
     }
   };
-  const run = async (action: "rewrite" | "check", instruction = "", range = selection) => {
-    if (!chapter) return;
-    const origin = range || { id: chapter.id, start: 0, end: content.length, source: content };
+  const run = async (
+    action: "rewrite" | "check" | "continue",
+    instruction = "",
+    range = selection,
+    provider = input.provider,
+  ) => {
+    if (!chapter || working) return;
+    const append = action === "continue";
+    const origin = append
+      ? { id: chapter.id, start: content.length, end: content.length, source: content }
+      : range || { id: chapter.id, start: 0, end: content.length, source: content };
+    if (!provider) {
+      connect({
+        label: action === "check" ? "测试并核对" : "测试并试写",
+        run: (p) => void run(action, instruction, origin, p.id),
+      });
+      return;
+    }
+    if (provider === "__unavailable__") {
+      panel("chat");
+      notify("warning", "原连接不可用，请先在对话中选择模型");
+      return;
+    }
     panel("notes");
     select(null);
-    const items = await advise(action, origin.source.slice(origin.start, origin.end), instruction, origin);
+    const text = append
+      ? content.trim().slice(-4000) || "本章尚空。故事梗概：" + (project.logline || project.title)
+      : origin.source.slice(origin.start, origin.end);
+    const items = await advise(action, text, instruction, append ? undefined : origin, undefined, provider);
     if (items) setTrial({ origin, items, action, chosen: 0 });
   };
   const remember = (choice: string, from: string, result: string) =>
@@ -361,8 +387,12 @@ export function useDesk(input: DeskInput) {
     ]);
   const apply = (origin: Selection, next: string) => {
     const liveInput = current.current;
-    const after =
-      origin.source === "" && liveInput.content === ""
+    const appending = trial?.action === "continue" && trial.origin === origin;
+    const after = appending
+      ? liveInput.content === origin.source
+        ? origin.source + (origin.source && !origin.source.endsWith("\n") ? "\n\n" : "") + next
+        : null
+      : origin.source === "" && liveInput.content === ""
         ? next
         : putSelection(liveInput.content, origin.source, origin.start, origin.end, next);
     if (after === null || origin.id !== liveInput.chapter?.id) {
@@ -385,7 +415,11 @@ export function useDesk(input: DeskInput) {
     }
     setTrial(null);
     select(null);
-    goto(liveInput.chapter, trial?.origin === origin ? next : "", origin.start);
+    goto(
+      liveInput.chapter,
+      trial?.origin === origin ? next : "",
+      appending ? after.length - next.length : origin.start,
+    );
     return true;
   };
   const revert = () => {

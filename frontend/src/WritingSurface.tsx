@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { apiRequest, getProjectAttention, updateChapter } from "./api";
+import { relevantMemory, type MemorySource } from "./writingGuide";
 import { card, cardNames, liveCards, type Desk, type Selection } from "./desk";
 import type { ChapterAgentDraft } from "./StoryStudio";
 import type { Chapter, CharacterCard, CanonItem, MemoryRun, GenerationJob } from "./types";
@@ -101,6 +102,102 @@ function ChapterTitle({ d, title, locked }: { d: Desk; title: string; locked: bo
         取消
       </button>
     </form>
+  );
+}
+
+function MemoryHint({ d }: { d: Desk }) {
+  const chapter = d.chapter!;
+  const through = chapter.number - 1;
+  const [dismissed, hide] = useState("");
+  const preceding = d.chapters.filter((c) => c.number <= through);
+  const q = useQuery({
+    queryKey: [
+      "continuity",
+      d.project.id,
+      "writing",
+      through,
+      d.book.version,
+      preceding.map((c) => [c.revision_id, c.summary_status]),
+    ],
+    queryFn: ({ signal }) =>
+      apiRequest<{ state: MemorySource[] }>(
+        "/projects/" + d.project.id + "/continuity?through=" + through,
+        { signal },
+      ),
+    enabled: through > 0 && !d.focus,
+  });
+  if (!q.data?.state || d.focus) return null;
+  const ignored = d.book.cards
+    .filter((c) => c.kind === "intent" && c.chapter === chapter.number && c.quote)
+    .map((c) => c.quote);
+  const memory = relevantMemory(q.data.state, preceding, chapter.number, d.content, ignored);
+  if (!memory || dismissed === memory.subject) return null;
+  const from = preceding.find((c) => c.id === memory.chapter_id)!;
+  const index = d.content.lastIndexOf(memory.subject);
+  const before =
+    d.content
+      .slice(0, index)
+      .split(/[。！？\n]/)
+      .at(-1) || "";
+  const after = d.content.slice(index).match(/^[^。！？\n]*[。！？]?/)?.[0] || memory.subject;
+  const start = index - Math.min(180, before.length);
+  const end = index + Math.min(240, after.length);
+  const quote = d.content.slice(start, end);
+  return (
+    <details className="leaf-memory" key={memory.subject}>
+      <summary>
+        <BookOpen size={13} />
+        <span>前文 · {memory.subject}</span>
+      </summary>
+      <div className="leaf-hint">
+        <header>
+          <strong>
+            第 {memory.number} 章 · {memory.subject}
+          </strong>
+          <button type="button" aria-label="暂时收起这条提示" onClick={() => hide(memory.subject)}>
+            <X size={14} />
+          </button>
+        </header>
+        <p>
+          {memory.field} · {memory.value}
+        </p>
+        <blockquote>{memory.quote}</blockquote>
+        <div className="desk-actions">
+          <button onClick={() => d.inspect(from, memory.quote, quote)}>查看原文</button>
+          <button
+            disabled={!!d.working}
+            onClick={() =>
+              void d.run(
+                "check",
+                "请核对与第 " +
+                  memory.number +
+                  " 章的前文是否一致。前文原句为「" +
+                  memory.quote?.slice(0, 360) +
+                  "」。有合理变化时不报冲突。",
+                { id: chapter.id, source: d.content, start, end },
+              )
+            }
+          >
+            核对这句
+          </button>
+          <button
+            onClick={() =>
+              d.setEdit(
+                card("intent", {
+                  title: memory.subject + " · 有意安排",
+                  quote,
+                  subject: memory.subject,
+                  chapter: chapter.number,
+                  until: chapter.number,
+                }),
+              )
+            }
+          >
+            有意为之
+          </button>
+        </div>
+      </div>
+    </details>
   );
 }
 
@@ -206,6 +303,7 @@ export function Manuscript({
       <header className="ink-heading">
         <div className="folio-kicker">
           <span>{ch.volume_title || "卷 " + (ch.volume || 1)}</span>
+          {!draft && ch.number > 1 && !d.returnPoint && <MemoryHint d={d} />}
           {d.returnPoint && (
             <button onClick={() => d.goto(d.returnPoint!.from, d.returnPoint!.quote)}>
               ← 回到第 {d.returnPoint.from.number} 章
@@ -497,7 +595,15 @@ export function Notes({ d }: { d: Desk }) {
   return (
     <div className="desk-inspector" aria-label="正文旁批">
       <div className="desk-line">
-        <h3>{trial?.action === "rewrite" ? "选区试写" : "编辑旁批"}</h3>
+        <h3>
+          {trial?.action === "continue"
+            ? trial.origin.source.trim()
+              ? "续写试读"
+              : "开头试读"
+            : trial?.action === "rewrite"
+              ? "选区试写"
+              : "编辑旁批"}
+        </h3>
         <button disabled={!!d.working || !d.content.trim()} onClick={() => check()}>
           <Feather size={14} />
           {d.selection ? "检查选段" : "检查本章"}
@@ -523,21 +629,27 @@ export function Notes({ d }: { d: Desk }) {
             </p>
           )}
           {trial.action === "check" && !stale && <button onClick={() => check(original)}>重新核对</button>}
-          {trial.action === "rewrite" && chosen && (
+          {(trial.action === "rewrite" || trial.action === "continue") && chosen && (
             <>
-              <blockquote>{selected}</blockquote>
-              <div className="desk-tabs">
-                {trial.items.map((item, i) => (
-                  <button
-                    key={i}
-                    title={item.title}
-                    aria-pressed={i === trial.chosen}
-                    onClick={() => d.setTrial({ ...trial, chosen: i })}
-                  >
-                    写法 {i + 1}
-                  </button>
-                ))}
-              </div>
+              {trial.action === "continue" ? (
+                <p className="desk-soft">采用后追加到本章末尾。</p>
+              ) : (
+                <blockquote>{selected}</blockquote>
+              )}
+              {trial.items.length > 1 && (
+                <div className="desk-tabs">
+                  {trial.items.map((item, i) => (
+                    <button
+                      key={i}
+                      title={item.title}
+                      aria-pressed={i === trial.chosen}
+                      onClick={() => d.setTrial({ ...trial, chosen: i })}
+                    >
+                      写法 {i + 1}
+                    </button>
+                  ))}
+                </div>
+              )}
               <h4>{chosen.title}</h4>
               <textarea
                 className="desk-field"
@@ -546,7 +658,7 @@ export function Notes({ d }: { d: Desk }) {
                 rows={6}
                 onChange={(e) => update(e.target.value)}
               />
-              <DiffRead before={selected} after={draft} />
+              {trial.action === "rewrite" && <DiffRead before={selected} after={draft} />}
               <div className="desk-actions">
                 <button
                   className="ink-primary"
@@ -569,7 +681,7 @@ export function Notes({ d }: { d: Desk }) {
                 className="desk-actions"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  void d.run("rewrite", custom, original);
+                  void d.run(trial.action === "continue" ? "continue" : "rewrite", custom, original);
                 }}
               >
                 <input

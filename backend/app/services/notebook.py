@@ -110,7 +110,7 @@ def writing_notes(project: Any, chapter: Any | None) -> str:
 
 
 class DeskRequest(BaseModel):
-    action: Literal["rewrite", "check", "branch", "voice", "learn"]
+    action: Literal["rewrite", "check", "branch", "voice", "learn", "continue"]
     chapter_id: str | None = None
     provider_id: str | None = None
     text: str = Field(min_length=1, max_length=50000)
@@ -121,6 +121,7 @@ class DeskRequest(BaseModel):
 
 
 TASKS = {
+    "continue": "只返回一个续写方案，text 是紧接选文末尾的下一段小说正文，约 150 至 300 字。若是空白章，就根据本书梗概和已知前文写开头。沿用文风、人称和人物知情边界，不重复原句，不写标题、解释或之后的章节。",
     "rewrite": "只改写选中文字，返回两种写法。每个 text 只能放可直接替换选区的正文，保留人称和指代，不要写选区以外的前后文。title 简述手法。",
     "check": "对选文做文学旁批，检查角色知情边界、时间、物品和叙事逻辑。有疑问才提出，允许零条，最多四条。区分作者故意的隐瞒和确凿矛盾。text 是可执行建议，quote 必须是选文的逐字原句。source 是可佐证的已确认前文原句，无依据留空，不得杜撰。",
     "branch": "为作者的选择推演三个互斥的剧情方向。每个方向用约150字说明未来三章的事件、人物代价和伏笔回收风险。不得当作已发生事实。",
@@ -173,7 +174,8 @@ async def request_advice(
         },
     ]
     provider = provider_for(profile)
-    result, _ = await provider.structured(messages, RESULT_SCHEMA, role="reviser")
+    role = "drafter" if request.action == "continue" else "reviser"
+    result, _ = await provider.structured(messages, RESULT_SCHEMA, role=role)
     options = []
     limit = {"rewrite": 2, "check": 4, "branch": 3}.get(request.action, 1)
     for item in result["items"][:limit]:

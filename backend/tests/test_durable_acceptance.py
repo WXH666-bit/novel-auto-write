@@ -957,6 +957,52 @@ def _new_conversation(client: TestClient, project_id: str) -> dict[str, Any]:
     return response.json()
 
 
+def test_first_page_preview_is_private_until_author_accepts(api, monkeypatch):
+    from backend.app.routers import projects
+    from backend.app.services import notebook
+
+    client, factory, _owner = api
+    base = "/api/projects"
+    original = client.get(base).json()
+    answer = dict(
+        title="明日来信", chapter_title="海边", opening="海风湿透了信封。", genre="悬疑", style="克制"
+    )
+
+    class Storyteller:
+        async def structured(self, messages, schema, *, role, **kwargs):
+            assert role == "drafter"
+            if "opening" in schema["properties"]:
+                assert "信封" in messages[-1]["content"]
+                return answer, None
+            return {"items": [dict(title="下一段", text="信角有一枚章。", quote="", source="")]}, None
+
+    monkeypatch.setattr(projects, "provider_for", lambda profile: Storyteller())
+    monkeypatch.setattr(notebook, "provider_for", lambda profile: Storyteller())
+    path = base + "/opening-preview"
+    assert client.post(path, json={"idea": " "}).status_code == 422
+    assert client.post(path, json={"idea": "信封", "provider_id": "other"}).status_code == 409
+    response = client.post(path, json={"idea": "信封从海上漂来"})
+    assert response.status_code == 200 and response.json() == answer
+    assert client.get(base).json() == original
+    payload = dict(title=answer["title"], opening="修改后的开头。", first_chapter_title="第一章 · 海边")
+    assert client.post(base, json={**payload, "start_mode": "setup"}).status_code == 422
+    saved = client.post(base, json={**payload, "start_mode": "blank"})
+    assert saved.status_code == 201
+    pid = saved.json()["id"]
+    cid = saved.json()["current_chapter_id"]
+    preview = client.post(
+        f"{base}/{pid}/editor", json=dict(action="continue", text=payload["opening"], chapter_id=cid)
+    )
+    assert preview.json()["items"][0]["text"] == "信角有一枚章。"
+    with factory() as db:
+        page = db.get(models.Chapter, cid)
+        assert page.project_id == pid and not page.accepted_revision_id
+        assert page.status == "draft" and page.title == "第一章 · 海边"
+        rev = db.get(models.ChapterRevision, page.current_revision_id)
+        assert rev.revision_number == 1 and rev.content == payload["opening"]
+        assert rev.content_hash == models.ChapterRevision.hash_content(rev.content)
+
+
 def test_assistant_conversation_reports_effective_provider(api) -> None:
     client, _factory, _owner_id = api
     project = _new_project(client, "会话 Provider 展示")

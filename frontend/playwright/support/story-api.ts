@@ -613,7 +613,13 @@ export async function mockStoryApi(
       project.genre = String(input.genre || project.genre);
       project.tone = String(input.tone || project.tone);
       const data = makeProjectData(project);
-      if (startMode === "blank") data.chapters = [makeChapter(String(project.id), String(project.current_chapter_id), String(input.first_chapter_title || "第一章 · 未命名稿纸"))];
+      if (startMode === "blank") {
+        const content=String(input.opening || "");
+        data.chapters=[{
+          ...makeChapter(String(project.id), String(project.current_chapter_id), String(input.first_chapter_title || "第一章 · 未命名稿纸")),
+          status:"draft", content, word_count:content.length, revision_id: content?"opening-1":undefined,summary:"",summary_status:"unprocessed",
+        }];
+      }
       dataByProject.set(String(project.id), data);
       state.projects.push(project);
       state.createdProjectIds.push(String(project.id));

@@ -8,7 +8,11 @@
 
 ## Using the writing desk
 
-The interface is in Chinese. This guide includes the Chinese labels so you can find each control. On the bookshelf, select **继续创作** to resume your last chapter. Click the cover above the chapter list to change its design or upload an image. The browser remembers your chapter, cursor position, typography, and panel widths for each book and account.
+The interface is in Chinese. On the bookshelf, enter an idea under **从一句灵感开始** and select **试写开头** to try an opening. Use **换个写法** for another take. You can switch between the two versions and edit the text. Only **采用这个开头** creates the book and saves the first chapter as a draft. To explore without a model, select **免配置体验** for two prewritten samples.
+
+Select **自己写** for a blank page, **当作正文写** to use your own text as the opening, or **导入旧稿** to bring in a TXT or Markdown file. Selecting a file creates a book named after the file. Review the chapter breaks and confirm to import the text. Click the cover above the chapter list to rename the book, change the cover design, or upload an image.
+
+Select **继续写** to preview the next passage, or select text and use **改一改** to revise just that passage. Use **采用这版** to apply a suggestion. Open **创作工具** for the other workspaces. Next time, select **继续创作** on the bookshelf to resume your last chapter. The browser remembers your chapter, cursor position, typography, and panel widths for each book and account.
 
 | Workspace | What you can do |
 | --- | --- |
@@ -29,9 +33,10 @@ In the sample novel *The Lighthouse in the Fog*, Lin Du receives a letter with n
 
 ### Writing with the Agent
 
-The right panel holds **Chat (对话)**, **Notes (旁批)**, **References (资料)**, and **Tasks (任务)**. [Configure a default provider](#adding-a-model-provider) before your first model request.
+The right panel holds **Chat (对话)**, **Notes (旁批)**, **References (资料)**, and **Tasks (任务)**. Select **连接模型** to connect a model in place, or [manage providers in Settings](#adding-a-model-provider).
 
 - **Chat.** The Agent infers the scope from your request by default. To set it yourself, select **本章** (this chapter) or **全书** (whole book). You can also select a character or plot thread on the story graph.
+- **Earlier passages (前文)** appear above the chapter title when the latest text mentions a recorded subject with a source quotation. Jump to the source and back, or select **核对这句** to ask the model to check the sentence.
 - **Notes.** Follow an exact quotation back to the manuscript. If an apparent inconsistency is deliberate, mark it **有意为之**, save it, and run the check again.
 - **Edits.** Rewrites of selected text require your approval. Chapter chat previews changes and then applies them to the draft by default. In **排版与权限**, choose **仅建议** for suggestions only or **自动应用整批** to apply a batch immediately. Book-wide edits always require approval. A conflict rolls back the entire batch.
 
@@ -107,7 +112,7 @@ $env:NOVEL_AUTH_MODE = "username"
 ./start.ps1
 ```
 
-Open the [writing studio](http://127.0.0.1:8000) and register. In email mode, follow the verification link in the [Mailpit inbox](http://127.0.0.1:8025). In username mode, you can sign in immediately. Then [add a default provider](#adding-a-model-provider). The server binds to `127.0.0.1:8000` by default and serves [API documentation](http://127.0.0.1:8000/docs).
+Open the [writing studio](http://127.0.0.1:8000) and register. In email mode, follow the verification link in the [Mailpit inbox](http://127.0.0.1:8025). In username mode, you can sign in immediately. You can start writing immediately and [connect a model](#adding-a-model-provider) when needed. The server binds to `127.0.0.1:8000` by default and serves [API documentation](http://127.0.0.1:8000/docs).
 
 `NOVEL_AUTH_MODE` accepts `email` (the default) or `username`. One setting applies to the entire instance. Choose it before deployment. Changing the setting switches the login form and leaves existing accounts unchanged, which can prevent their owners from signing in.
 
@@ -151,7 +156,7 @@ The command preserves the original projects, chapters, revisions, canon, and con
 
 ## Adding a Model Provider
 
-Zhanghui ships without a demo model. Open **模型设置** (Model Settings), add a connection, enter your own API key, save it, and set it as the account default.
+The sample openings are stored locally. To generate prose from your own idea, select **连接模型**, choose a provider, and enter your API key. A successful test saves the connection and sets it as your account default. Open **模型设置** (Model Settings) for more protocols and role-specific models.
 
 For SenseNova, choose **填入 SenseNova 配置** to prefill `sensenova-6.9-flash`. You can enter `https://token.sensenova.cn/v1` or the full `https://token.sensenova.cn/v1/chat/completions` endpoint. For public deployments, add `token.sensenova.cn` to `NOVEL_ALLOWED_PROVIDER_HOSTS`.
 

@@ -7,6 +7,7 @@ import './studio.css'
 import './desk.css'
 import './settings.css'
 import './writing.css'
+import './first-page.css'
 
 const queryClient = new QueryClient({
   defaultOptions: {

@@ -11,6 +11,8 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Connections, useQuickConnect } from "./QuickConnect";
+import { FirstPage, type BookStart } from "./FirstPage";
 import { ChapterWriteQueue } from "./chapter-write-queue";
 import { acknowledgeLocalDraft, discardLocalDraft, readLocalDraft, writeLocalDraft, type LocalDraft } from "./local-drafts";
 const DraftRecoveryDialog = lazy(() => import("./DraftRecoveryDialog"));
@@ -147,6 +149,7 @@ import type {
   AuthView,
   AccountPreferences,
   MemoryRun,
+  StoryMap,
   StartMode,
   StudioMode,
 } from "./types";
@@ -509,7 +512,19 @@ function Workspace({
     enabled: Boolean(activeProjectId),
   });
   const chapters = chaptersQuery.data ?? [];
-  const resumeId = view === "library" && activeProjectId ? readPrefs(session.user.id, activeProjectId).last : undefined;
+  const resumeId =
+    view === "library" && activeProjectId ? readPrefs(session.user.id, activeProjectId).last : undefined;
+  const resumeChapter =
+    chapters.find((c) => c.id === resumeId) ??
+    chapters.find((c) => c.id === activeProject?.current_chapter_id) ??
+    chapters.at(-1);
+  const resumeDetail = useQuery({
+    queryKey: ["chapters", activeProjectId, "detail", resumeChapter?.id],
+    queryFn: () => getChapter(resumeChapter!.id),
+    enabled:
+      view === "library" &&
+      Boolean(resumeChapter?.id && resumeChapter.id !== activeProject?.current_chapter_id),
+  });
   const projectMemoryQuery = useQuery({
     queryKey: ["project-memory", activeProjectId],
     queryFn: () => getProjectMemory(activeProjectId),
@@ -540,9 +555,7 @@ function Workspace({
   });
   const providers = providerQuery.data ?? [];
   const selectedChapter =
-    chapters.find((chapter) => chapter.id === activeChapterId) ??
-    chapters[0] ??
-    null;
+    chapters.find((chapter) => chapter.id === activeChapterId) ?? resumeChapter ?? null;
   const chapterQuery = useQuery({
     queryKey: ["chapters", activeProjectId, "detail", selectedChapter?.id],
     queryFn: () => getChapter(selectedChapter!.id),
@@ -721,20 +734,28 @@ function Workspace({
   }, [activeProject?.id, saveGenerationSettings]);
 
   useEffect(() => {
-    if (
-      projects.length &&
-      !projects.some((project) => project.id === activeProjectId)
-    )
-      setActiveProjectId(projects[0].id);
-  }, [activeProjectId, projects]);
+    if (projects.length && !projects.some((project) => project.id === activeProjectId)) {
+      let last: string | null = null;
+      try {
+        last = localStorage.getItem("zh:recent:" + session.user.id);
+      } catch {}
+      setActiveProjectId(projects.find((book) => book.id === last)?.id ?? projects[0].id);
+    }
+  }, [activeProjectId, projects, session.user.id]);
 
   useEffect(() => {
-    if (
-      chapters.length &&
-      !chapters.some((chapter) => chapter.id === activeChapterId)
-    )
-      setActiveChapterId(chapters[0].id);
-  }, [activeChapterId, chapters]);
+    if (activeProject && (view === "studio" || view === "desk")) {
+      try {
+        localStorage.setItem("zh:recent:" + session.user.id, activeProject.id);
+      } catch {}
+    }
+  }, [activeProject?.id, view, session.user.id]);
+
+  useEffect(() => {
+    if (resumeChapter && !chapters.some((chapter) => chapter.id === activeChapterId)) {
+      setActiveChapterId(resumeChapter.id);
+    }
+  }, [activeChapterId, chapters, resumeChapter]);
 
   useEffect(() => {
     const defaultId = defaultProviderId;
@@ -756,6 +777,7 @@ function Workspace({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
         void saveCurrentDraft();
@@ -1276,23 +1298,25 @@ function Workspace({
   };
 
   const createProjectMutation = useMutation({
-    mutationFn: (mode: StartMode) =>
+    mutationFn: ({ mode, title, logline, genre, tone, chapterTitle, opening }: BookStart) =>
       createProject({
-        ...newProjectForm,
-        style: newProjectForm.tone,
-        title: newProjectForm.title.trim() || "未命名小说",
+        title: title.trim() || "未命名小说",
+        logline,
+        genre,
+        tone,
+        style: tone,
+        opening,
         source: "local",
         start_mode: mode,
-        first_chapter_title: "第一章 · 未命名稿纸",
+        first_chapter_title: chapterTitle || "第一章 · 未命名稿纸",
       }),
-    onSuccess: (project, mode) => {
-      queryClient.setQueryData<Project[]>(["projects"], (current) => [
-        ...(current || []),
-        project,
-      ]);
+    onSuccess: (project, { mode, opening, file }) => {
+      queryClient.setQueryData<Project[]>(["projects"], (current) => [...(current || []), project]);
       setActiveProjectId(project.id);
       setActiveChapterId(project.current_chapter_id || "");
       setShowNewProject(false);
+      setJob(null);
+      setReview(null);
       setMemoryRun(null);
       if (mode === "setup") {
         setStudioMode("characters");
@@ -1302,7 +1326,9 @@ function Workspace({
         setStudioMode("manuscript");
         setStudioAutoOpenAgent(false);
         setView("studio");
+        setImportPreviewData(null);
         setShowImport(true);
+        if (file) void handleFile(file, project.id);
       } else {
         setStudioMode("manuscript");
         setStudioAutoOpenAgent(false);
@@ -1317,16 +1343,24 @@ function Workspace({
       setNewProjectStartMode(accountPreferences.default_start_mode || "blank");
       setToast({
         tone: "success",
-        message: mode === "setup" ? "项目已创建。打开人物页，在右侧把故事骨架说给 Agent。" : mode === "import" ? "项目已创建，请选择要导入的旧稿。" : "项目已创建，第一张空白稿纸已经准备好。",
+        message:
+          mode === "setup"
+            ? "可以在右侧和 Agent 讨论人物。"
+            : mode === "import"
+              ? file
+                ? "正在读取旧稿…"
+                : "请选择旧稿。"
+              : project.title === "未命名小说"
+                ? "点目录上方的封面，随时可以取书名。"
+                : opening
+                  ? "开头已存为第一章草稿。"
+                  : "第一张稿纸已准备好。",
       });
     },
     onError: (error) => {
       setToast({
         tone: "error",
-        message:
-          error instanceof Error
-            ? error.message
-            : "项目创建失败，请检查本地服务。",
+        message: error instanceof Error ? error.message : "项目创建失败，请检查本地服务。",
       });
     },
   });
@@ -1690,10 +1724,11 @@ function Workspace({
       setToast({ tone: "info", message: "已重新审查，旧结果标记为失效。" });
   };
 
-  const handleFile = async (file: File) => {
-    if (!activeProject) return;
+  const handleFile = async (file: File, projectId = activeProject?.id) => {
+    if (!projectId) return;
     try {
-      const remotePreview = await previewImport(activeProject.id, file);
+      const remotePreview = await previewImport(projectId, file);
+      if (activeProjectIdRef.current !== projectId) return;
       setImportPreviewData(normalizePreview(remotePreview, file.name));
     } catch (error) {
       setToast({
@@ -1848,6 +1883,12 @@ function Workspace({
   }, [overlayOpen]);
 
   return (
+    <Connections onReady={(saved) => {
+      setDefaultProviderId(saved.id || "");
+      setSelectedProviderId(saved.id || "");
+      setProvider(saved);
+      void providerQuery.refetch();
+    }}>
     <div className="app-shell">
       <InkLandscape className="workspace-ink" />
       <InkInteractionLayer />
@@ -1873,7 +1914,7 @@ function Workspace({
           <span className="brand-caption">长篇叙事案头</span>
         </button>
         {view === "studio" ? (
-          <WorkspaceTabs mode={studioMode} change={setStudioMode} />
+          <WorkspaceTabs mode={studioMode} change={setStudioMode} simple={chapters.length === 1 && chapters[0].status === "draft"} />
         ) : workspaceView ? (
           <div className="workspace-context" aria-label="当前写作位置">
             <span>{headerKicker}</span>
@@ -1909,7 +1950,7 @@ function Workspace({
                         : "已保存"}
                 </span>
               )}
-              {showChapterActions && (
+              {showChapterActions && activeChapter && (activeContent.trim() || activeChapter.status !== "draft") && (
                 <button
                   className="button button-primary button-compact topbar-complete"
                   onClick={() => void finishChapter(true)}
@@ -1945,9 +1986,7 @@ function Workspace({
                       <span className="status-dot green" /> {provider.name}
                     </span>
                   ) : (
-                    <span className="provider-badge provider-badge-empty">
-                      <span className="status-dot" /> 尚未添加模型
-                    </span>
+                    <ConnectButton />
                   )}
                   <button
                     className="icon-button only-mobile"
@@ -2038,7 +2077,12 @@ function Workspace({
       <main className={`main-content view-${view}`}>
         {view === "library" && (
           <LibraryView
-            resumeChapter={chapters.find((row) => row.id === resumeId)}
+            onStart={input => createProjectMutation.mutate(input)}
+            busy={createProjectMutation.isPending}
+            provider={providers.find(row => row.id === defaultProviderId && row.enabled !== false) ?? providers.find(row => row.enabled !== false)}
+            resumeChapter={resumeChapter}
+            excerpt={resumeChapter && (draftById[resumeChapter.id] ?? resumeDetail.data?.content)?.trim().slice(-150)}
+            threads={storyMap.threads}
             projects={projects}
             activeProjectId={activeProjectId}
             onAccount={onAccount}
@@ -2252,7 +2296,7 @@ function Workspace({
           onClose={() => setShowNewProject(false)}
           onSubmit={(mode) => {
             setNewProjectStartMode(mode);
-            createProjectMutation.mutate(mode);
+            createProjectMutation.mutate({ ...newProjectForm, mode });
           }}
           busy={createProjectMutation.isPending}
           defaultMode={newProjectStartMode}
@@ -2336,6 +2380,7 @@ function Workspace({
         />
       )}
     </div>
+    </Connections>
   );
 }
 
@@ -2407,7 +2452,21 @@ export default function App() {
   return <Workspace session={session} onLogout={() => void doLogout(false)} onLogoutAll={() => void doLogout(true)} onAccount={() => setAccountView(true)} />;
 }
 
+function ConnectButton() {
+  const connect = useQuickConnect();
+  return (
+    <button className="provider-badge provider-badge-empty" type="button" onClick={() => connect()}>
+      连接模型
+    </button>
+  );
+}
+
 function LibraryView({
+  onStart,
+  busy,
+  provider,
+  excerpt,
+  threads,
   resumeChapter,
   projects,
   activeProjectId,
@@ -2419,6 +2478,11 @@ function LibraryView({
   onAccount,
 }: {
   resumeChapter?: Chapter;
+  onStart: (input: BookStart) => void;
+  busy: boolean;
+  provider?: ProviderProfile;
+  excerpt?: string;
+  threads?: StoryMap["threads"];
   projects: Project[];
   activeProjectId: string;
   onSelect: (project: Project) => void;
@@ -2430,41 +2494,44 @@ function LibraryView({
 }) {
   const [list, setList] = useState(false);
   const recent = projects.find((project) => project.id === activeProjectId) || projects[0];
+  const [starting, setStarting] = useState(false);
+  const clue = threads?.find(
+    (row) =>
+      row.kind === "foreshadowing" &&
+      row.status === "active" &&
+      row.points?.some((p) => p.state === "seed" && p.chapter_number <= (resumeChapter?.number ?? 0)) &&
+      !row.points?.some((p) => p.state === "payoff" && p.chapter_number <= (resumeChapter?.number ?? 0)),
+  );
   return (
     <div className={"library-page" + (recent ? " has-books" : "") + (list ? " list-library" : "")}>
-      {recent ? (
+      {recent && !starting ? (
         <section className="resume-book">
           <BookArt project={recent} />
           <div>
             <p className="eyebrow">接着写</p>
             <div className="resume-title">{recent.title}</div>
             <strong>{resumeChapter?.title || recent.last_title || recent.genre}</strong>
-            <p>{(resumeChapter?.id && resumeChapter.id !== recent.current_chapter_id
-              ? resumeChapter.summary : recent.last_excerpt) || recent.logline}</p>
+            <p>
+              {excerpt ||
+                (resumeChapter?.id && resumeChapter.id !== recent.current_chapter_id
+                  ? resumeChapter.summary
+                  : recent.last_excerpt) ||
+                recent.logline}
+            </p>
+            {clue && <small className="leaf-clue">还未回收的伏笔 · {clue.title}</small>}
             <button className="button button-primary" onClick={() => onSelect(recent)}>
               继续创作 <ArrowRight size={15} />
             </button>
           </div>
         </section>
-      ) : <section className="library-intro">
-        <div>
-          <p className="eyebrow">你的故事</p>
-          <h1>
-            把下一章写在
-            <br />
-            <em>已经发生过的事上。</em>
-          </h1>
-          <p className="intro-copy">
-            在一个地方管理正文、人物和剧情。Agent 的改动会实时呈现并自动保存。
-          </p>
-        </div>
-        <div className="intro-side-note">
-          <span className="note-line" />
-          <span>持续写作</span>
-          <strong>实时呈现，自动保存</strong>
-          <small>每次改动都会留下版本和来源，需要时仍可回溯。</small>
-        </div>
-      </section>}
+      ) : (
+        <FirstPage
+          provider={provider}
+          onStart={onStart}
+          busy={busy}
+          onClose={recent ? () => setStarting(false) : undefined}
+        />
+      )}
 
       <div className="library-toolbar">
         <div className="toolbar-heading">
@@ -2472,7 +2539,11 @@ function LibraryView({
           <span>{projects.length} 个项目</span>
         </div>
         <div className="toolbar-actions">
-          {recent && <button className="text-button shelf-toggle" onClick={() => setList(!list)}>{list ? "书架视图" : "列表视图"}</button>}
+          {recent && (
+            <button className="text-button shelf-toggle" onClick={() => setList(!list)}>
+              {list ? "书架视图" : "列表视图"}
+            </button>
+          )}
           <button className="text-button" onClick={onSettings}>
             <Settings size={15} /> 工作室设置
           </button>
@@ -2482,31 +2553,44 @@ function LibraryView({
         </div>
       </div>
 
-      <section className="project-grid" aria-label="小说项目">
-        <button className="new-project-tile" onClick={onCreate}>
-          <span className="tile-plus">
-            <Plus size={24} strokeWidth={1.4} />
-          </span>
-          <strong>新建一个故事</strong>
-          <span>从创意、设定或空白开始</span>
-          <small>Ctrl / ⌘ + N</small>
-        </button>
-        {projects.map((project) => (
-          <ProjectCard
-            key={project.id}
-            project={project}
-            active={project.id === activeProjectId}
-            onOpen={() => onSelect(project)}
-            onImport={() => onImport(project)}
-            onDelete={() => onDelete(project)}
-          />
-        ))}
-      </section>
+      {recent && (
+        <section className="project-grid" aria-label="小说项目">
+          {!starting && (
+            <button
+              className="new-project-tile"
+              onClick={() => {
+                setStarting(true);
+                window.scrollTo({ top: 0 });
+              }}
+            >
+              <span className="tile-plus">
+                <Plus size={24} strokeWidth={1.4} />
+              </span>
+              <strong>从一句灵感开始</strong>
+              <span>先试写，满意再建书</span>
+            </button>
+          )}
+          {projects.map((project) => (
+            <ProjectCard
+              key={project.id}
+              project={project}
+              active={project.id === activeProjectId}
+              onOpen={() => onSelect(project)}
+              onImport={() => onImport(project)}
+              onDelete={() => onDelete(project)}
+            />
+          ))}
+        </section>
+      )}
 
       <footer className="library-footnote">
         <div className="library-notes">
-          <span><History size={15} aria-hidden="true" /> 历史版本可恢复</span>
-          <span><ShieldCheck size={15} aria-hidden="true" /> 备份不含模型密钥</span>
+          <span>
+            <History size={15} aria-hidden="true" /> 历史版本可恢复
+          </span>
+          <span>
+            <ShieldCheck size={15} aria-hidden="true" /> 备份不含模型密钥
+          </span>
         </div>
         <button type="button" onClick={onAccount}>
           账号与安全 <ChevronRight size={14} aria-hidden="true" />
