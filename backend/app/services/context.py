@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import select
 
 from .common import safe_text, token_estimate
+from .continuity import canon_at, chapter_changes, describe, latest, ordinal, visible_changes
 
 
 @dataclass(slots=True)
@@ -186,6 +187,42 @@ def build_context(
     mandatory: list[ContextSource] = []
     optional: list[ContextSource] = []
 
+    all_chapters = (
+        (
+            session.execute(
+                select(Chapter)
+                .where(Chapter.project_id == project.id)
+                .order_by(Chapter.sort_order.desc(), Chapter.chapter_number.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    by_id = {c.id: c for c in all_chapters}
+    number = getattr(chapter, "chapter_number", None) or 10**9
+    scoped = chapter is not None and not include_search_chapter_bodies
+    cutoff = number if scoped else 10**9
+    historical = scoped and any(c.chapter_number > cutoff for c in all_chapters)
+    pov = (project.notebook or {}).get("viewpoints", {}).get(str(number)) if scoped else None
+    def prior(cid):
+        return not cid or (cid in by_id and by_id[cid].chapter_number <= cutoff)
+    changes = chapter_changes(session, project.id, cutoff - 1)
+    relevant = visible_changes(changes, pov)
+    events = [
+        row for row in relevant
+        if row["kind"] == "event" and (
+            row["number"] >= number - 2 or row["subject"] in query or row["field"] in query
+        )
+    ]
+    for row in sorted(latest(relevant) + events, key=lambda r: r["number"], reverse=True):
+        citation = ContextSource("continuity", row["revision_id"], "前文状态（以原文和作者确认为准）",
+                                 describe(row), row["start"], row["end"],
+                                 row["chapter_id"], row["revision_id"])
+        if row["subject"] in query or row["subject"] == pov or row["number"] >= number - 2:
+            mandatory.append(citation)
+        else:
+            optional.append(citation)
+
     # ``description`` and ``hard_constraints`` are the first-release storage for
     # the story bible; newer schemas may add a dedicated story_bible column.
     story_bible = safe_text(_value(project, "story_bible", ""))
@@ -200,7 +237,7 @@ def build_context(
     outline = safe_text(_value(project, "outline", ""))
     if story_bible:
         mandatory.append(_source("project", project, "故事圣经", story_bible))
-    if outline:
+    if outline and not historical:
         mandatory.append(_source("outline", project, "当前大纲", outline))
 
     from .notebook import writing_notes
@@ -218,6 +255,9 @@ def build_context(
         )
         .order_by(StorySummary.updated_at.desc())
     )
+    # A whole-book summary and unscoped audit deltas can expose later revelations.
+    if historical or pov:
+        project_summary = None
     if project_summary is not None and project_summary.summary_text:
         mandatory.append(
             _source("story_summary", project_summary, "小说当前总览", project_summary.summary_text)
@@ -312,10 +352,8 @@ def build_context(
         .all()
     )
     related_terms = set(query.split())
-    for item in canon_rows:
-        status = str(_value(item, "status", "confirmed"))
-        if status not in {"confirmed", "active", "已确认"}:
-            continue
+    canon_chapter = number if scoped else max((c.chapter_number for c in all_chapters), default=0)
+    for item in canon_at(canon_rows, by_id, canon_chapter):
         aliases = safe_text(_value(item, "aliases", ""))
         key = safe_text(_value(item, "key", ""))
         value = safe_text(_value(item, "value_text", _value(item, "value", "")))
@@ -349,6 +387,10 @@ def build_context(
     ).all()
     character_names = {str(item.id): item.name for item in characters}
     for item in characters:
+        if historical:
+            # The latest character dossier has no chapter-effective date.
+            # Dated observations and author notes are the historical sources.
+            continue
         details = [
             f"姓名：{item.name}",
             f"别名：{safe_text(item.aliases)}" if item.aliases else "",
@@ -386,9 +428,13 @@ def build_context(
             StoryGraphEdge.status.in_(("active", "confirmed", "current")),
         )
     ).all():
+        if not prior(edge.scope_chapter_id) or (historical and not edge.scope_chapter_id):
+            continue
         source_node = nodes.get(str(edge.source_node_id))
         target_node = nodes.get(str(edge.target_node_id))
         if source_node is None or target_node is None:
+            continue
+        if not all(prior(n.scope_chapter_id or n.chapter_id) for n in (source_node, target_node)):
             continue
         source_label = character_names.get(
             str(getattr(source_node, "character_id", None)), source_node.label
@@ -406,17 +452,6 @@ def build_context(
             )
         )
 
-    all_chapters = (
-        (
-            session.execute(
-                select(Chapter)
-                .where(Chapter.project_id == project.id)
-                .order_by(Chapter.sort_order.desc(), Chapter.chapter_number.desc())
-            )
-        )
-        .scalars()
-        .all()
-    )
     current_ordinal = (
         _value(chapter, "sort_order", _value(chapter, "chapter_number", 10**9))
         if chapter is not None
@@ -425,7 +460,7 @@ def build_context(
     previous = [
         item
         for item in all_chapters
-        if _value(item, "sort_order", _value(item, "chapter_number", 0)) < current_ordinal
+        if prior(item.id) and (item.sort_order, item.chapter_number) < (current_ordinal, number)
         and _value(item, "accepted_revision_id")
     ]
     recent_count = max(0, min(10, int(recent_chapter_content_count)))
@@ -484,6 +519,8 @@ def build_context(
             PlotThread.status.in_(("active", "dormant")),
         )
     ).all():
+        if (ordinal(thread.planted_at) or 0) > cutoff or (historical and not ordinal(thread.planted_at)):
+            continue
         extra = _value(thread, "extra", {}) or {}
         thread_text = (
             f"{_value(thread, 'thread_type', '剧情线')}｜{_value(thread, 'name', '')}："
@@ -492,8 +529,11 @@ def build_context(
             f"埋设：{safe_text(_value(thread, 'planted_at', ''))}；"
             f"回收：{safe_text(_value(thread, 'payoff_at', ''))}"
         )
+        if historical or pov:
+            thread_text = f"剧情线｜{thread.name}；埋设：{thread.planted_at}"
         mandatory.append(_source("plot_thread", thread, "活跃剧情线", thread_text))
 
+    event_count = 0
     for event in session.scalars(
         select(TimelineEvent)
         .where(
@@ -502,8 +542,17 @@ def build_context(
             TimelineEvent.status.in_(("confirmed", "current", "planned")),
         )
         .order_by(TimelineEvent.sequence.desc())
-        .limit(20)
     ).all():
+        if not prior(event.chapter_id) or (historical and not event.chapter_id):
+            continue
+        if scoped and event.status == "planned":
+            continue
+        origin = by_id.get(event.chapter_id)
+        if origin and event.source_revision_id and event.source_revision_id != origin.accepted_revision_id:
+            continue
+        if event_count >= 20:
+            break
+        event_count += 1
         event_text = (
             f"{safe_text(event.story_time)}｜{event.title}："
             f"{safe_text(event.description)}（{event.status}）"
@@ -527,6 +576,10 @@ def build_context(
         project,
         search_query,
     )
+    if scoped:
+        search_hits = [(cid, rid, txt) for cid, rid, txt in search_hits
+                       if cid in by_id and by_id[cid].chapter_number < cutoff
+                       and by_id[cid].accepted_revision_id == rid]
     included_chapter_ids = {
         str(item.chapter_id)
         for item in mandatory
@@ -575,8 +628,11 @@ def build_context(
             )
         )
 
+    def block(item: ContextSource) -> str:
+        return f"【来源:{item.kind}#{item.source_id} {item.label} {item.start if item.start is not None else ''}-{item.end or ''}】\n{item.excerpt}"
+
     def size(items: Iterable[ContextSource]) -> int:
-        return sum(token_estimate(item.excerpt) for item in items)
+        return sum(token_estimate(block(item)) for item in items)
 
     mandatory_size = size(mandatory)
     # A pathological hard canon must still be retained; report the overflow to
@@ -585,7 +641,7 @@ def build_context(
     remaining = max(0, budget - mandatory_size)
     omitted = 0
     for item in optional:
-        cost = token_estimate(item.excerpt)
+        cost = token_estimate(block(item))
         if cost <= remaining:
             selected.append(item)
             remaining -= cost
@@ -593,14 +649,11 @@ def build_context(
             omitted += 1
 
     sources = selected
-    blocks = []
-    for item in sources:
-        blocks.append(
-            f"【来源:{item.kind}#{item.source_id} {item.label} {item.start or ''}-{item.end or ''}】\n{item.excerpt}"
-        )
+    blocks = [block(item) for item in sources]
     text_value = "\n\n".join(blocks)
     return {
         "text": text_value,
+        "historical": historical,
         "sources": [item.as_dict() for item in sources],
         "token_count": token_estimate(text_value),
         "budget": budget,

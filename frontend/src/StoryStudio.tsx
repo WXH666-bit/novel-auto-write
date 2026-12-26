@@ -1,3 +1,6 @@
+import { WritingPanel, WritingSummary, useSerialWriting, type Writing } from "./SerialWriting";
+import { ContinuityArchive } from "./ContinuityArchive";
+import { chapterMention, discussion, hasBookScope, headingCount, manuscriptRequest, writingIntent, type WritingIntent } from "./writingIntent";
 import { AgentWelcome } from "./AgentWelcome";
 import { BookHeader, DeskTools, Divider } from "./DeskChrome";
 import { useDesk, type Notebook, type Panel } from "./desk";
@@ -2307,6 +2310,8 @@ function AgentLiveBuildRail({
 }
 
 function AgentDock({
+  writing,
+  activeContent,
   onEditorProvider,
   hasLocalDraft,
   permission,
@@ -2331,6 +2336,8 @@ function AgentDock({
   onOpenGlobalDiff,
   onMemoryRun,
 }: {
+  writing: Writing;
+  activeContent: string;
   onEditorProvider: (id: string) => void;
   hasLocalDraft: StoryStudioProps["hasLocalDraft"];
   permission: Notebook["permissions"] | "loading";
@@ -2406,6 +2413,7 @@ function AgentDock({
     proposalsRef.current = proposals;
   }, [proposals]);
   const [message, setMessage] = useState("");
+  const [automatic, setAutomatic] = useState(true);
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const historyTrigger = useRef<HTMLButtonElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
@@ -3106,18 +3114,18 @@ function AgentDock({
     setHistorySearch("");
     sequenceRef.current = 0;
   };
-  const ensureConversation = async () => {
+  const ensureConversation = async (mode: AgentWorkMode, chapter: Chapter | null) => {
     const current = conversationRef.current || conversation;
-    if (current && conversationWorkMode(current.purpose) === workMode) {
+    if (current && conversationWorkMode(current.purpose) === mode) {
       return current;
     }
     const conversationTarget: AgentTarget =
-      workMode === "global"
+      mode === "global"
         ? { type: "project", id: project.id, chapter_id: null }
-        : resolveAgentMessageTarget(target, "chapter", activeChapter);
+        : resolveAgentMessageTarget(target, "chapter", chapter);
     const created = await createAssistantConversation(project.id, {
       target: conversationTarget,
-      purpose: workMode,
+      purpose: mode,
       title: "新的写作对话",
       provider_profile_id:
         selectedProviderId || defaultAssistantProvider?.id || null,
@@ -3156,18 +3164,64 @@ function AgentDock({
   const contextSnapshot = (
     chapter: Chapter | null = activeChapter,
     writeIntent = false,
+    mode = workMode,
   ): AgentContextSnapshot => {
     return {
-      chapter_id: workMode === "global" ? null : chapter?.id || null,
-      base_revision_id: workMode === "global" ? null : chapter?.revision_id || null,
+      chapter_id: mode === "global" ? null : chapter?.id || null,
+      base_revision_id: mode === "global" ? null : chapter?.revision_id || null,
       selection: null,
       agent_write_intent: writeIntent,
-      agent_mode: workMode,
+      agent_mode: mode,
+      ...(mode === "global" && chapter?.status === "draft" && chapter.revision_id && draftHeadings >= 2
+        ? { reference_chapter_id: chapter.id, reference_revision_id: chapter.revision_id }
+        : {}),
     };
+  };
+  const draftHeadings = useMemo(() => headingCount(activeContent), [activeContent]);
+  const lastRequest = [...messages].reverse().find(item => item.role === "user")?.content || "";
+  const draftInstructions = message.trim() || (
+    manuscriptRequest(lastRequest, activeChapter, chapters, draftHeadings) ? lastRequest : ""
+  );
+  const packedDraft = activeChapter?.status === "draft" && draftHeadings >= 2;
+  const planDraft = (instruction: string, force = false, followUp?: WritingIntent) => {
+    const input = manuscriptRequest(instruction, activeChapter, chapters, draftHeadings, force);
+    if (!input) return false;
+    if (writing.active) {
+      setNotice("请先处理正在进行的任务。");
+      writing.show(true);
+      return true;
+    }
+    if (chapters.some(c => (c.id === input.chapter_id || (input.first && input.last && c.number >= input.first && c.number <= input.last)) && hasLocalDraft(c.id))) {
+      setNotice("原稿正在保存，请等保存完成后重新规划。");
+      return true;
+    }
+    if (!boundProviderIsSelectable) input.refine = false;
+    setHistoryOpen(false);
+    setAllowImage(false);
+    setNotice("");
+    writing.planDraft(input, boundProviderIsSelectable ? providerSelectValue : "", followUp);
+    return true;
+  };
+  const planContinuation = (intent: WritingIntent) => {
+    if (automatic && packedDraft && activeChapter.id === writing.tail?.id && intent.mode === "serial" &&
+      planDraft("只拆分原文，按原来的顺序保留各章。", true, intent)) return;
+    writing.start(intent);
   };
   const send = async () => {
     const content = message.trim();
     if (!content || agentIsBusy || permission === "loading") return;
+    if (!globalPending.length && automatic && planDraft(content)) return;
+    const intent = writingIntent(content);
+    if (intent && !globalPending.length) {
+      if (writing.active) {
+        setNotice("请先处理正在进行的连写任务。");
+        writing.show(true);
+      } else {
+        planContinuation(intent);
+      }
+      setAllowImage(false);
+      return;
+    }
     const currentConversation = conversationRef.current || conversation;
     if (
       currentConversation?.id &&
@@ -3183,15 +3237,41 @@ function AgentDock({
       setNotice("尚未配置可用模型，请先到工作室设置中添加并启用模型。");
       return;
     }
-    const writeIntent =
-      permission !== "suggest" && workMode === "chapter" && shouldAutoCreateChapterDraft(content);
-    let workingChapter = writeIntent
-      ? isWritableChapter(activeChapter)
-        ? activeChapter
-        : [...chapters].reverse().find(isWritableChapter) || null
-      : activeChapter;
-    if (writeIntent && workingChapter && workingChapter.id !== activeChapter?.id) {
-      onChapter(workingChapter);
+    const mentioned = /(?:参考|参照|根据|沿用|对照|模仿|回顾)\s*第/.test(content)
+      ? undefined : chapterMention(content);
+    const asksForText = shouldAutoCreateChapterDraft(content) && !discussion(content);
+    const bookRequest = hasBookScope(content);
+    const mode: AgentWorkMode = !automatic
+      ? workMode
+      : bookRequest || (!activeChapter && !asksForText && mentioned === undefined)
+        ? "global"
+        : "chapter";
+    const switching = mode !== workMode;
+    if (switching && proposals.some(p => p.status === "proposed")) {
+      setNotice("请先处理本轮校样，再切换写作范围。");
+      return;
+    }
+    let workingChapter = activeChapter;
+    if (mode === "chapter" && mentioned !== undefined && !bookRequest) {
+      const named = chapters.find(c => c.number === mentioned);
+      if (!named && (!asksForText || mentioned !== writing.last + 1 || permission === "suggest")) {
+        setNotice("未找到第 " + mentioned + " 章。可以从书末新建稿纸。");
+        return;
+      }
+      if (named && named.id !== activeChapter?.id) {
+        if (!automatic) {
+          setNotice("指定章节和当前稿纸不同，请先打开目标章节。");
+          return;
+        }
+        onChapter(named);
+      }
+      workingChapter = named || null;
+    }
+    const writeIntent = permission !== "suggest" && mode === "chapter" && asksForText &&
+      (!workingChapter || isWritableChapter(workingChapter));
+    if (!workingChapter && writeIntent && (writing.active || (!activeChapter && chapters.length > 0 && mentioned === undefined))) {
+      setNotice(writing.active ? "连写任务正在使用书末，请先处理该任务。" : "请等稿纸加载完成后再发送。");
+      return;
     }
     if (!workingChapter && writeIntent) {
       setStatus("queued");
@@ -3225,7 +3305,7 @@ function AgentDock({
         return;
       }
     }
-    if (!workingChapter && workMode === "chapter") {
+    if (!workingChapter && mode === "chapter") {
       setNotice(
         "当前还没有章节；可以切换到全书协作，或先新建一张稿纸。",
       );
@@ -3233,13 +3313,14 @@ function AgentDock({
       return;
     }
     if (
-      workMode === "global" &&
+      mode === "global" &&
       proposals.some((proposal) => proposal.status === "proposed")
     ) {
       setNotice("请先在左侧全书 Diff 接受或拒绝本批改动，再继续新的全书任务。");
       onOpenGlobalDiff();
       return;
     }
+    if (switching) startNewConversation(mode);
     scrollToLatest();
     setMessage("");
     setNotice("");
@@ -3248,19 +3329,19 @@ function AgentDock({
     setStatus("streaming");
     setFailedRunId("");
     beginLiveSend(
-      conversation?.id || "",
+      switching ? "" : conversation?.id || "",
       sequenceRef.current,
       proposals.map((proposal) => proposal.id),
     );
-    const snapshot = contextSnapshot(workingChapter, writeIntent);
+    const snapshot = contextSnapshot(workingChapter, writeIntent, mode);
     const messageTarget = resolveAgentMessageTarget(
-      workMode === "global"
+      mode === "global"
         ? { type: "project", id: project.id, chapter_id: null }
         : target,
-      workMode,
+      mode,
       workingChapter,
     );
-    const authorisedAssets = allowImage && canSeeImage && imageId ? [imageId] : [];
+    const authorisedAssets = mode === "chapter" && allowImage && canSeeImage && imageId ? [imageId] : [];
     setAllowImage(false); // image permission is intentionally one-shot
     const localMessage = {
       id: `local-${Date.now()}`,
@@ -3274,7 +3355,7 @@ function AgentDock({
     };
     setMessages((current) => [...current, localMessage]);
     try {
-      const active = await ensureConversation();
+      const active = await ensureConversation(mode, workingChapter);
       const pendingLiveSend = liveSendRef.current;
       if (pendingLiveSend) {
         const sameConversation = pendingLiveSend.conversationId === active.id;
@@ -3702,25 +3783,32 @@ function AgentDock({
           : Bookmark;
   const modelLabel = effectiveProviderModel || effectiveProviderName;
   return (
-    <aside className={`agent-dock ${mobileVisible ? "" : "mobile-panel-hidden"}`}>
+    <aside className={`agent-dock ${mobileVisible ? "" : "mobile-panel-hidden"}`} data-writing={writing.visible}>
+      {(writing.visible || writing.active) && (
+        <WritingPanel writing={writing} provider={boundProviderIsSelectable ? providerSelectValue : ""}
+          onSubmitted={() => {setMessage(""); setAllowImage(false);}}/>
+      )}
       <header className="agent-toolbar">
         <div className="agent-modes" role="group" aria-label="Agent 工作方式选择">
-          <button
-            type="button"
-            aria-pressed={workMode === "chapter"}
-            onClick={() => changeWorkMode("chapter")}
-            disabled={!activeChapter}
-          >
-            当前章节
-          </button>
-          <button
-            type="button"
-            aria-pressed={workMode === "global"}
-            onClick={() => changeWorkMode("global")}
-          >
-            全书协作
-          </button>
+          <button type="button" aria-pressed={automatic} onClick={() => setAutomatic(true)}
+            title="根据指令选择本章或全书">自动</button>
+          <button type="button" aria-label="当前章节" aria-pressed={!automatic && workMode === "chapter"}
+            onClick={() => {setAutomatic(false); changeWorkMode("chapter");}}
+            disabled={!activeChapter || agentIsBusy}>本章</button>
+          <button type="button" aria-label="全书协作" aria-pressed={!automatic && workMode === "global"}
+            onClick={() => {setAutomatic(false); changeWorkMode("global");}}
+            disabled={agentIsBusy}>全书</button>
         </div>
+        <button type="button" className="serial-trigger" aria-label="连写与稿纸" title="连写多章或建空白稿纸"
+          disabled={!writing.active && (agentIsBusy || !!globalPending.length)}
+          onClick={() => {
+            setHistoryOpen(false);
+            setAllowImage(false);
+            if (writing.active) writing.show(true);
+            else planContinuation(writingIntent(message) || {mode:"serial",count:5,instruction:message,target_words:2000});
+          }}>
+          <FileText size={14}/>{writing.active && writing.task ? writing.task.pages.length+"/"+writing.task.total : "连写"}
+        </button>
         <button
           type="button"
           className="agent-head-action"
@@ -3904,6 +3992,7 @@ function AgentDock({
         onScroll={(event) => setReadingEarlier(event.currentTarget.scrollTop < -48)}
       >
         <div className="agent-messages">
+          {writing.active && <WritingSummary writing={writing} onOpen={()=>writing.show(true)}/>}
           {messages.length === 0 && !streamingText && !agentIsBusy ? (
             <AgentWelcome
               mode={workMode}
@@ -3994,6 +4083,20 @@ function AgentDock({
             <ArrowDown size={16} />
           </button>
         )}
+        {automatic && !writing.active && !globalPending.length && !agentIsBusy && activeChapter?.status === "draft" &&
+          activeChapter.revision_id && activeContent.trim() && (
+            packedDraft || /稿件|原稿|章节|拆|分章|梗概|大纲|章纲|每一?章|几章|段落|片段/.test(message)) && (
+          <button type="button" className="ms-trigger" onClick={() => {
+            const next = writingIntent(draftInstructions);
+            if (packedDraft && next?.mode === "serial" && !manuscriptRequest(draftInstructions, activeChapter, chapters, draftHeadings)) planContinuation(next);
+            else planDraft(draftInstructions, true);
+          }}>
+            <FileText size={13}/>
+            {draftHeadings >= 2 ? "识别到 " + draftHeadings + " 章" : "按原稿规划"}
+            <span>{packedDraft ? (draftInstructions ? "预览计划" : "预览分章") : "让 Agent 分析"}</span>
+            <ArrowRight size={13}/>
+          </button>
+        )}
         <textarea
           ref={messageInput}
           value={message}
@@ -4011,7 +4114,9 @@ function AgentDock({
           placeholder={
             globalPending.length
               ? "请先在校样中处理待确认的改动"
-              : workMode === "global"
+              : automatic && target.type !== "character"
+                ? "写下想法，或试试「接着写五章」"
+                : workMode === "global"
                 ? "想从全书的哪条线索开始？"
                 : target.type === "character"
                   ? "聊聊这个人物的故事…"
@@ -4169,6 +4274,7 @@ export default function StoryStudio({
     provider: editorProvider || assistantProvider?.id, change: onContentChange, open: onChapter, mode,
     setMode: changeMode, notify: (tone, msg) => notifyFallback(onNotice, tone, msg),
   });
+  const writing = useSerialWriting(project.id, chapters, hasLocalDraft, d.goto);
   const selectedCharacter =
     characters.find((character) => character.id === selectedCharacterId) ||
     null;
@@ -4765,6 +4871,7 @@ export default function StoryStudio({
               />
             ) : mode === "memory" ? (
               <StoryOverview
+                archive={<ContinuityArchive projectId={project.id} chapters={chapters} open={d.goto} version={d.book.version} run={memoryRun} onRun={onMemoryRun}/>}
                 project={project}
                 chapters={chapters}
                 storyMap={storyMap}
@@ -4898,12 +5005,14 @@ export default function StoryStudio({
               {(["chat", "notes", "refs", "tasks"] as Panel[]).map((name, index) =>
                 <button key={name} aria-pressed={d.prefs.panel===name} onClick={()=>d.panel(name)}>
                   {["对话","旁批","资料","任务"][index]}
-                  {((name==="notes" && (d.trial || d.working)) || (name==="tasks" && (reviewAvailable || memoryRun?.status==="running"))) && <i/>}
+                  {((name==="notes" && (d.trial || d.working)) || (name==="tasks" && (writing.active || reviewAvailable || memoryRun?.status==="running"))) && <i/>}
                 </button>
               )}
             </nav>
             <div className="desk-chat" hidden={d.prefs.panel!=="chat"}>
               <AgentDock
+                writing={writing}
+                activeContent={activeContent}
                 onEditorProvider={setEditorProvider}
                 hasLocalDraft={hasLocalDraft}
                 permission={d.ready ? d.book.permissions : "loading"}
@@ -4945,7 +5054,11 @@ export default function StoryStudio({
             </div>
             {d.prefs.panel==="notes" && <Notes d={d}/>}
             {d.prefs.panel==="refs" && <References d={d} characters={characters} canon={canon}/>}
-            {d.prefs.panel==="tasks" && <Tasks d={d} job={job} memory={memoryRun} review={onReview} retry={()=>onRetryMemory?.()}/>}
+            {d.prefs.panel==="tasks" && <Tasks d={d} serial={<WritingSummary writing={writing} onOpen={()=>{
+              d.panel("chat");
+              if (writing.task) writing.show(true);
+              else writing.start();
+            }}/>} job={job} memory={memoryRun} review={onReview} retry={()=>onRetryMemory?.()}/>}
           </aside>
         </div>
         {d.edit && <CardDialog d={d} characters={characters}/>}
@@ -5074,6 +5187,7 @@ function EmptyManuscript({ project, onCreateChapter, onStartCharacter, onImport 
   );
 }
 function StoryOverview({
+  archive,
   project: projectInput,
   chapters,
   storyMap,
@@ -5091,6 +5205,7 @@ function StoryOverview({
   onAnalyze: () => void;
   onRetry?: () => void;
   onProposalsChanged: (proposals: AssistantProposal[]) => void | Promise<void>;
+  archive: React.ReactNode;
 }) {
   const threads = storyMap.threads || [];
   const timeline = storyMap.timeline || [];
@@ -5162,6 +5277,7 @@ function StoryOverview({
           ) : null}
         </section>
       )}
+      {archive}
       <div className="story-overview-grid">
         <section className="overview-card overview-summary-card">
           <div className="overview-card-head">

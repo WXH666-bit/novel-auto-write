@@ -31,7 +31,7 @@ In the sample novel *The Lighthouse in the Fog*, Lin Du receives a letter with n
 
 The right panel holds **Chat (对话)**, **Notes (旁批)**, **References (资料)**, and **Tasks (任务)**. [Configure a default provider](#adding-a-model-provider) before your first model request.
 
-- **Chat.** Choose the current chapter (当前章节) or the whole book (全书协作), or select a character or plot thread on the story graph. The starter prompts change with the selection. Clicking one appends it to your draft so you can edit it before sending.
+- **Chat.** The Agent infers the scope from your request by default. To set it yourself, select **本章** (this chapter) or **全书** (whole book). You can also select a character or plot thread on the story graph.
 - **Notes.** Follow an exact quotation back to the manuscript. If an apparent inconsistency is deliberate, mark it **有意为之**, save it, and run the check again.
 - **Edits.** Rewrites of selected text require your approval. Chapter chat previews changes and then applies them to the draft by default. In **排版与权限**, choose **仅建议** for suggestions only or **自动应用整批** to apply a batch immediately. Book-wide edits always require approval. A conflict rolls back the entire batch.
 
@@ -47,6 +47,25 @@ Switch between **内容** and **Agent** at the bottom of the screen. Open **排�
 </p>
 
 </details>
+
+### When one sheet contains several chapters
+
+Open the saved draft at the end of the book in **自动** (Auto) mode. Try “改一下前五章，每一章 2000 字左右” to revise the first five chapters at about 2,000 Chinese characters each. The preview lists the opening lines and length of each chapter. Select a title to edit it or add a direction. Adjust the range and length, or use **细化章纲** to ask the model for chapter outlines. When headings are missing, the model can suggest breaks between existing paragraphs.
+
+After approval, the whole sheet is split into drafts and only the selected chapters are rewritten. The original sheet stays in the first chapter’s revision history. Use **只拆分原文** to organize the manuscript without rewriting it. Explicit headings can be split without calling a model. When continuing the story, check the starting point before drafting.
+
+Each plan covers 1–10 chapters. Consecutive draft sheets can also be revised in place. For confirmed chapters, review changes in the book-wide collaboration view.
+
+### Drafting several chapters together
+
+Select **连写** in the Agent panel or type “接着第 12 章连写五章，每章 2000 字” to draft five chapters after Chapter 12 with a target of 2,000 Chinese characters per chapter.
+
+1. Check the range and length. Each task can append 1–10 chapters or start on a blank final sheet. **只建稿纸** creates empty chapters without a model call.
+2. Select **生成章纲** and click any chapter to edit its title and outline. Approve the plan to start drafting. Writing, extracting changes and checking continuity require several model calls per chapter.
+3. Track progress under **任务**. Pause to add instructions. If you edit a draft, save it and choose **重新核对** to check your version. Ending the task keeps the drafts.
+4. Inspect the chapters, quoted passages and issues before selecting **完成这批**. The task uses provisional notes across drafts. Approving the batch updates the story archive when automatic memory is enabled.
+
+Open **世界 → 全书记忆 → 故事档案** to inspect what was known by the end of a chapter. Compare beliefs, character knowledge, possession, events and plot threads. Select a source to find the passage. You can request a model pass over older chapters missing archive entries. An exact quotation verifies the source text. The author still needs to judge intent, deception and flashbacks.
 
 ### What carries over into future chapters
 

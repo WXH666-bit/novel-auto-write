@@ -109,7 +109,7 @@ class DurableTaskRunner:
                 select(Job).where(
                     or_(
                         and_(
-                            Job.state.notin_(TERMINAL_JOB_STATES | {"queued", "needs_retry"}),
+                            Job.state.notin_(TERMINAL_JOB_STATES | {"queued", "needs_retry","paused"}),
                             expired_lease,
                         ),
                         orphan_assistant,
@@ -321,6 +321,11 @@ class DurableTaskRunner:
             return
         kind = str(getattr(job, "kind", None) or "generation")
         resource_id = getattr(job, "resource_id", None)
+        if kind == "serial":
+            from .serial import execute_pass
+
+            execute_pass(session,job_id)
+            return
         if kind == "memory":
             from .memory import execute_memory_run
 

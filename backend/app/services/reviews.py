@@ -681,6 +681,7 @@ def accept_review(
                 "plot_threads": extracted.get("plot_threads") or [],
                 "timeline_events": extracted.get("timeline_events") or [],
                 "facts": extracted.get("facts") or [],
+                "continuity": extracted.get("continuity") or [],
             }
         if auto_summary_enabled and summary_candidate:
             from .memory import apply_generated_summary

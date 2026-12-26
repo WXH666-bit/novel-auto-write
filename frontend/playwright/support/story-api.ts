@@ -450,6 +450,8 @@ export async function mockStoryApi(
       await json(route, {}, 204);
       return;
     }
+    if (path.endsWith("/writing-tasks/latest")) return json(route, { task: null });
+    if (path.endsWith("/continuity")) return json(route, { through:0, maximum:0, state:[], history:[], issues:[], impacts:[] });
     if (path === "/auth/config" && method === "GET") {
       await json(route, {
         mode: "username",

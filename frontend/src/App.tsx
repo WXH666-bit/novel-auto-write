@@ -16,8 +16,10 @@ import { acknowledgeLocalDraft, discardLocalDraft, readLocalDraft, writeLocalDra
 const DraftRecoveryDialog = lazy(() => import("./DraftRecoveryDialog"));
 import {
   Archive,
+  ArrowDown,
   ArrowLeft,
   ArrowRight,
+  ArrowUp,
   BookOpen,
   Check,
   CheckCircle2,
@@ -29,8 +31,7 @@ import {
   CircleHelp,
   Clock3,
   Command,
-  Download,
-  FileArchive,
+  CornerDownLeft,
   FileText,
   FolderOpen,
   Gauge,
@@ -38,8 +39,10 @@ import {
   History,
   Import,
   Layers3,
+  Library,
   Lightbulb,
   Loader2,
+  type LucideIcon,
   LockKeyhole,
   Menu,
   Network,
@@ -51,6 +54,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  SearchX,
   Send,
   Settings,
   ShieldCheck,
@@ -66,7 +70,6 @@ import {
   UserRound,
   LogOut,
   ServerCog,
-  PlusCircle,
   Trash,
 } from "lucide-react";
 import {
@@ -108,7 +111,6 @@ import {
   reviewAction,
   retryGeneration,
   retryMemoryRun,
-  testProvider,
   updateChapter,
   updateProject,
   updateAccountPreferences,
@@ -123,11 +125,7 @@ const StoryStudio = lazy(() => import("./StoryStudio"));
 import { WorkspaceTabs, BookArt } from "./DeskChrome";
 import { readPrefs } from "./desk";
 import MobileWorkshopTabs from "./MobileWorkshopTabs";
-import {
-  CONTEXT_LENGTH_PRESETS,
-  MAX_OUTPUT_TOKENS_PRESETS,
-  PresetNumberField,
-} from "./PresetNumberField";
+import SettingsView from "./SettingsView";
 import type {
   AuditIssue,
   CanonChange,
@@ -1511,10 +1509,14 @@ function Workspace({
     setView("settings");
   };
 
+  const startProject = (mode: StartMode) => {
+    setNewProjectStartMode(mode);
+    setShowNewProject(true);
+  };
+
   const openGeneration = () => {
     if (!activeProject) {
-      setNewProjectStartMode("setup");
-      setShowNewProject(true);
+      startProject("setup");
       setToast({
         tone: "info",
         message: "先创建一本小说，再开始生成章节。",
@@ -1532,30 +1534,64 @@ function Workspace({
     setShowGeneration(true);
   };
 
-  useEffect(() => {
-    const handlers: Record<string, () => void> = {
-      "command-generate": openGeneration,
-      "command-review": openReview,
-      "command-save": () => { void saveCurrentDraft(); },
-      "command-import": () => {
-        if (activeProject) setShowImport(true);
-        else {
-          setNewProjectStartMode("import");
-          setShowNewProject(true);
-        }
-      },
-      "command-settings": openSettings,
-    };
-    const listeners = Object.entries(handlers).map(([name, handler]) => {
-      const listener = () => handler();
-      window.addEventListener(name, listener);
-      return [name, listener] as const;
+  const commands: PaletteCommand[] = activeProject
+    ? [
+        {
+          label: "生成下一章",
+          hint: providers.length ? "设置续写要求和目标字数" : "先添加用于续写的模型",
+          keywords: "写作 正典 生成任务",
+          icon: WandSparkles,
+          run: openGeneration,
+        },
+        {
+          label: "打开审核包",
+          hint: "核对正文冲突与设定变化",
+          keywords: "审查 正典 校样",
+          icon: ShieldCheck,
+          run: openReview,
+        },
+      ]
+    : [
+        {
+          label: "新建小说",
+          hint: "从第一章的空白稿纸开始",
+          keywords: "创建 新书 写作",
+          icon: PencilLine,
+          run: () => startProject("blank"),
+        },
+        {
+          label: "和 Agent 一起构思",
+          hint: "从一个想法搭建人物和世界",
+          keywords: "生成 新建小说 设定 灵感",
+          icon: WandSparkles,
+          run: () => startProject("setup"),
+        },
+      ];
+  if (activeProject && selectedChapter) {
+    commands.push({
+      label: "保存当前草稿",
+      hint: selectedChapter.title,
+      keywords: "章节 修订 存稿",
+      icon: Save,
+      run: saveCurrentDraft,
     });
-    return () =>
-      listeners.forEach(([name, listener]) =>
-        window.removeEventListener(name, listener),
-      );
-  }, [activeProject, openGeneration, openReview, openSettings, saveCurrentDraft]);
+  }
+  commands.push(
+    {
+      label: "导入旧稿",
+      hint: "从 TXT 或 Markdown 文件拆分章节",
+      keywords: "上传 md",
+      icon: Upload,
+      run: () => (activeProject ? setShowImport(true) : startProject("import")),
+    },
+    {
+      label: "打开设置",
+      hint: "管理模型连接与生成偏好",
+      keywords: "配置 模型 provider API 密钥",
+      icon: Settings,
+      run: openSettings,
+    },
+  );
 
   const applyReviewAction = async (
     action: "accept" | "reject" | "reaudit",
@@ -1773,13 +1809,13 @@ function Workspace({
     view === "library"
       ? "项目库"
       : view === "settings"
-        ? "工作室设置"
+        ? "模型与生成"
         : activeProject?.title || "未选择项目";
   const headerKicker =
     view === "library"
       ? "我的故事"
       : view === "settings"
-        ? "模型与生成"
+        ? "工作室设置"
         : view === "studio"
           ? studioMode === "manuscript"
             ? "写作"
@@ -1902,26 +1938,33 @@ function Workspace({
             </>
           ) : (
             <>
-              {provider ? (
-                <span className="provider-badge">
-                  <span className="status-dot green" /> {provider.name}
-                </span>
-              ) : (
-                <span className="provider-badge provider-badge-empty">
-                  <span className="status-dot" /> 尚未添加模型
-                </span>
+              {view !== "settings" && (
+                <>
+                  {provider ? (
+                    <span className="provider-badge">
+                      <span className="status-dot green" /> {provider.name}
+                    </span>
+                  ) : (
+                    <span className="provider-badge provider-badge-empty">
+                      <span className="status-dot" /> 尚未添加模型
+                    </span>
+                  )}
+                  <button
+                    className="icon-button only-mobile"
+                    onClick={() => setMobileSidebar(true)}
+                    aria-label="打开章节树"
+                  >
+                    <Menu size={17} />
+                  </button>
+                </>
               )}
-              <button
-                className="icon-button only-mobile"
-                onClick={() => setMobileSidebar(true)}
-                aria-label="打开章节树"
-              >
-                <Menu size={17} />
-              </button>
               <button
                 className="icon-button"
                 onClick={() => setShowCommand(true)}
                 aria-label="打开命令栏"
+                aria-haspopup="dialog"
+                aria-keyshortcuts="Control+K Meta+K"
+                title="快捷命令（Ctrl / ⌘ + K）"
               >
                 <Command size={17} />
               </button>
@@ -1998,6 +2041,7 @@ function Workspace({
             resumeChapter={chapters.find((row) => row.id === resumeId)}
             projects={projects}
             activeProjectId={activeProjectId}
+            onAccount={onAccount}
             onSelect={selectProject}
             onCreate={() => setShowNewProject(true)}
             onImport={(project) => {
@@ -2016,13 +2060,13 @@ function Workspace({
         {view === "settings" && providerQuery.isLoading && (
           <div className="auth-loading">
             <div className="auth-loading-mark"><ServerCog size={19} /></div>
-            <span>正在读取你的私有 Provider…</span>
+            <span>正在读取模型连接…</span>
           </div>
         )}
         {view === "settings" && providerQuery.isError && (
           <div className="auth-loading" role="alert">
             <div className="auth-loading-mark"><CircleAlert size={19} /></div>
-            <span>读取 Provider 失败，请检查网络后重试。</span>
+            <span>读取模型连接失败，请检查网络后重试。</span>
             <button
               className="button button-secondary button-small"
               onClick={() => void providerQuery.refetch()}
@@ -2037,7 +2081,7 @@ function Workspace({
             defaultProviderId={defaultProviderId}
             autoSummaryEnabled={Boolean(accountPreferences.auto_summary_enabled)}
             onChangeAutoSummary={(enabled) => void changeAutoSummary(enabled)}
-            onRefresh={() => providerQuery.refetch()}
+            projectTitle={activeProject?.title}
             onChangeDefault={(next) => {
               setProvider(next);
               setSelectedProviderId(next?.id || "");
@@ -2182,14 +2226,8 @@ function Workspace({
         {view === "desk" && !activeProject && (
           <EmptyDesk
             onCreate={() => setShowNewProject(true)}
-            onImport={() => {
-              setNewProjectStartMode("import");
-              setShowNewProject(true);
-            }}
-            onSetup={() => {
-              setNewProjectStartMode("setup");
-              setShowNewProject(true);
-            }}
+            onImport={() => startProject("import")}
+            onSetup={() => startProject("setup")}
           />
         )}
       </main>
@@ -2269,11 +2307,9 @@ function Workspace({
       )}
       {showCommand && (
         <CommandPalette
+          commands={commands}
+          projectTitle={activeProject?.title}
           onClose={() => setShowCommand(false)}
-          onAction={(action) => {
-            setShowCommand(false);
-            action();
-          }}
         />
       )}
       {projectPendingDeletion && (
@@ -2380,6 +2416,7 @@ function LibraryView({
   onImport,
   onDelete,
   onSettings,
+  onAccount,
 }: {
   resumeChapter?: Chapter;
   projects: Project[];
@@ -2389,6 +2426,7 @@ function LibraryView({
   onImport: (project: Project) => void;
   onDelete: (project: Project) => void;
   onSettings: () => void;
+  onAccount: () => void;
 }) {
   const [list, setList] = useState(false);
   const recent = projects.find((project) => project.id === activeProjectId) || projects[0];
@@ -2465,20 +2503,15 @@ function LibraryView({
         ))}
       </section>
 
-      <section className="library-footnote">
-        <div className="footnote-icon">
-          <ShieldCheck size={17} />
+      <footer className="library-footnote">
+        <div className="library-notes">
+          <span><History size={15} aria-hidden="true" /> 历史版本可恢复</span>
+          <span><ShieldCheck size={15} aria-hidden="true" /> 备份不含模型密钥</span>
         </div>
-        <div>
-          <strong>本地优先，版本可回滚</strong>
-          <span>
-            项目和模型密钥分开保存；导出的备份不会包含密钥。
-          </span>
-        </div>
-        <button className="text-button" onClick={onSettings}>
-          查看安全设置 <ArrowRight size={14} />
+        <button type="button" onClick={onAccount}>
+          账号与安全 <ChevronRight size={14} aria-hidden="true" />
         </button>
-      </section>
+      </footer>
     </div>
   );
 }
@@ -3590,367 +3623,6 @@ function SourceChip({
   );
 }
 
-function canonicalProviderCapabilities(
-  provider?: Pick<ProviderProfile, "capabilities"> | null,
-): Record<string, boolean> {
-  const source = provider?.capabilities;
-  const capabilities: Record<string, boolean> = {};
-  if (source) {
-    Object.entries(source).forEach(([key, value]) => {
-      if (
-        ["vision", "image_input", "supports_vision", "multimodal"].includes(
-          key,
-        )
-      ) {
-        return;
-      }
-      if (typeof value === "boolean") capabilities[key] = value;
-    });
-  }
-  const legacyVision = source
-    ? [source.image_input, source.supports_vision, source.multimodal].find(
-        (value) => typeof value === "boolean",
-      )
-    : undefined;
-  capabilities.vision =
-    typeof source?.vision === "boolean"
-      ? source.vision
-      : typeof legacyVision === "boolean"
-        ? legacyVision
-        : false;
-  return capabilities;
-}
-
-function providerDraft(provider: ProviderProfile): ProviderProfile {
-  return {
-    ...provider,
-    api_key: "",
-    capabilities: canonicalProviderCapabilities(provider),
-  };
-}
-
-function ProviderCapabilityCard({
-  draft,
-  onChange,
-  saveState = "idle",
-  disabled = false,
-}: {
-  draft: ProviderProfile;
-  onChange: (enabled: boolean) => void;
-  saveState?: "idle" | "saving" | "saved" | "error";
-  disabled?: boolean;
-}) {
-  const vision = Boolean(draft.capabilities?.vision);
-  const statusLabel =
-    saveState === "saving"
-      ? "保存中…"
-      : saveState === "saved"
-        ? "已保存"
-        : saveState === "error"
-          ? "保存失败"
-          : vision
-            ? "视觉已启用"
-            : "仅文本";
-  return (
-    <div className="settings-card provider-capabilities-card">
-      <div className="settings-card-head">
-        <div>
-          <h2>视觉输入</h2>
-          <p>只有声明支持视觉输入的连接，Agent 才会允许你逐次授权人物图片。</p>
-        </div>
-        <span className={`capability-badge capability-${saveState}`}>{statusLabel}</span>
-      </div>
-      <label className="capability-toggle">
-        <input
-          type="checkbox"
-          checked={vision}
-          disabled={disabled || saveState === "saving"}
-          onChange={(event) => onChange(event.target.checked)}
-        />
-        <span>
-          <strong>支持视觉输入</strong>
-          <small>勾选后立即保存；发送人物图片时仍需单独授权。</small>
-        </span>
-      </label>
-      {saveState !== "idle" && (
-        <span className={`capability-save-state capability-save-${saveState}`} role="status" aria-live="polite">
-          {saveState === "saving" && <Loader2 size={12} className="spin" />}
-          {saveState === "saved" && <CheckCircle2 size={12} />}
-          {saveState === "error" && <CircleAlert size={12} />}
-          {statusLabel}
-        </span>
-      )}
-    </div>
-  );
-}
-
-function SettingsView({
-  providers,
-  defaultProviderId,
-  autoSummaryEnabled,
-  onChangeAutoSummary,
-  onRefresh,
-  onChangeDefault,
-  onCreate,
-  onUpdate,
-  onDelete,
-  onSetDefault,
-  onDeleteKey,
-  onExport,
-  onBack,
-}: {
-  providers: ProviderProfile[];
-  defaultProviderId: string;
-  autoSummaryEnabled: boolean;
-  onChangeAutoSummary: (enabled: boolean) => void;
-  onRefresh: () => void;
-  onChangeDefault: (provider: ProviderProfile | null) => void;
-  onCreate: (provider: Partial<ProviderProfile>) => Promise<ProviderProfile>;
-  onUpdate: (id: string, provider: Partial<ProviderProfile>) => Promise<ProviderProfile>;
-  onDelete: (id: string) => Promise<void>;
-  onSetDefault: (id: string) => Promise<void>;
-  onDeleteKey: (id: string) => Promise<unknown>;
-  onExport: () => void;
-  onBack: () => void;
-}) {
-  const [selectedId, setSelectedId] = useState(defaultProviderId || providers[0]?.id || "");
-  const [draft, setDraft] = useState<ProviderProfile | null>(null);
-  const [isNew, setIsNew] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [testState, setTestState] = useState<"idle" | "testing" | "ok" | "error">("idle");
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [capabilitySaveState, setCapabilitySaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
-  const [notice, setNotice] = useState("");
-  const draftSyncLockRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (!isNew && selectedId && !providers.some((item) => item.id === selectedId)) {
-      setSelectedId(defaultProviderId || providers[0]?.id || "");
-    }
-  }, [defaultProviderId, isNew, providers, selectedId]);
-
-  useEffect(() => {
-    if (isNew) return;
-    if (draftSyncLockRef.current === selectedId) return;
-    const selected = providers.find((item) => item.id === selectedId) || null;
-    setDraft(selected ? providerDraft(selected) : null);
-    setCapabilitySaveState("idle");
-  }, [isNew, providers, selectedId]);
-
-  const update = (key: keyof ProviderProfile, value: unknown) => {
-    setDraft((current) => {
-      if (!current) return current;
-      if (key === "capabilities") {
-        const capabilities = value && typeof value === "object"
-          ? (value as Record<string, boolean>)
-          : {};
-        return {
-          ...current,
-          capabilities: canonicalProviderCapabilities({ capabilities }),
-        };
-      }
-      return { ...current, [key]: value };
-    });
-  };
-  const switchProtocol = (protocol: ProviderProfile["protocol"]) => {
-    setDraft((current) => {
-      if (!current) return current;
-      const currentBase = current.base_url?.trim().replace(/\/$/, "") || "";
-      const officialOpenAI = "https://api.openai.com/v1";
-      const officialAnthropic = "https://api.anthropic.com/v1";
-      return {
-        ...current,
-        protocol,
-        ...(protocol === "anthropic_messages" &&
-        (!currentBase || currentBase === officialOpenAI)
-          ? { base_url: officialAnthropic, api_version: "2023-06-01" }
-          : protocol !== "anthropic_messages" &&
-              (!currentBase || currentBase === officialAnthropic)
-            ? { base_url: officialOpenAI, api_version: undefined }
-            : {}),
-      };
-    });
-  };
-  const beginNew = () => {
-    setIsNew(true);
-    setSelectedId("");
-    setTestState("idle");
-    setAdvancedOpen(false);
-    setCapabilitySaveState("idle");
-    setNotice("");
-    setDraft({
-      name: "",
-      base_url: "https://api.openai.com/v1",
-      protocol: "chat_completions",
-      default_model: "",
-      model_roles: {},
-      context_length: 32768,
-      timeout_ms: 60000,
-      max_output_tokens: 4096,
-      api_key: "",
-      capabilities: { vision: false },
-    });
-  };
-  const save = async () => {
-    if (!draft) return;
-    if (!draft.name?.trim() || !draft.base_url?.trim() || !draft.default_model?.trim()) {
-      setNotice("请填写名称、Base URL 和默认模型。" );
-      return;
-    }
-    setBusy(true);
-    setNotice("");
-    try {
-      const payload = { ...draft, capabilities: canonicalProviderCapabilities(draft) };
-      const saved = isNew ? await onCreate(payload) : await onUpdate(draft.id || "", payload);
-      setIsNew(false);
-      setSelectedId(saved.id || "");
-      setDraft(providerDraft(saved));
-      setCapabilitySaveState("idle");
-      onChangeDefault(saved.id === defaultProviderId ? saved : providers.find((item) => item.id === defaultProviderId) || null);
-      setNotice("连接已保存。是否设为账户默认项由你决定。" );
-      onRefresh();
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Provider 保存失败。" );
-    } finally {
-      setBusy(false);
-    }
-  };
-  const test = async () => {
-    if (!draft) return;
-    setTestState("testing");
-    setNotice("");
-    try {
-      const result = await testProvider(draft);
-      setTestState(result.ok ? "ok" : "error");
-      setNotice(result.ok ? `连接成功 · ${result.model || draft.default_model}` : result.message || "连接未通过" );
-    } catch (error) {
-      setTestState("error");
-      setNotice(error instanceof Error ? error.message : "连接失败，请检查 Base URL。" );
-    }
-  };
-  const remove = async () => {
-    if (!draft?.id || !window.confirm(`确定删除「${draft.name}」吗？`)) return;
-    const removingDefault = draft.id === defaultProviderId;
-    setBusy(true);
-    try {
-      await onDelete(draft.id);
-      const remaining = providers.filter((item) => item.id !== draft.id);
-      const next = remaining[0];
-      setSelectedId(next?.id || "");
-      setDraft(next ? providerDraft(next) : null);
-      setNotice("Provider 已删除。" );
-      onChangeDefault(
-        removingDefault
-          ? null
-          : providers.find((item) => item.id === defaultProviderId) || null,
-      );
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Provider 删除失败。" );
-    } finally {
-      setBusy(false);
-    }
-  };
-  const setAccountDefault = async (providerId: string) => {
-    if (!providerId) return;
-    setBusy(true);
-    try {
-      await onSetDefault(providerId);
-      setSelectedId(providerId);
-      setNotice("已设为账户默认 Provider；生成抽屉仍可临时切换。" );
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "默认 Provider 设置失败。" );
-    } finally {
-      setBusy(false);
-    }
-  };
-  const clearKey = async () => {
-    if (!draft?.id || !window.confirm("删除后，调用此 Provider 需要重新输入密钥。继续吗？")) return;
-    setBusy(true);
-    try {
-      await onDeleteKey(draft.id);
-      setDraft({ ...draft, api_key_set: false, api_key: "" });
-      setNotice("API Key 已从系统凭据库删除。" );
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "API Key 删除失败。" );
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const saveCapability = async (enabled: boolean) => {
-    if (!draft) return;
-    const previous = draft;
-    const capabilities = canonicalProviderCapabilities({
-      capabilities: { ...(draft.capabilities || {}), vision: enabled },
-    });
-    const next = {
-      ...draft,
-      capabilities,
-    };
-    setDraft(next);
-    setNotice("");
-    if (isNew || !draft.id) {
-      setCapabilitySaveState("idle");
-      setNotice("视觉设置会随新连接一起保存。" );
-      return;
-    }
-    draftSyncLockRef.current = draft.id;
-    setCapabilitySaveState("saving");
-    try {
-      const saved = await onUpdate(draft.id, { capabilities });
-      if (selectedId === draft.id) {
-        setDraft(
-          providerDraft({
-            ...saved,
-            capabilities: {
-              ...capabilities,
-              ...(saved.capabilities || {}),
-              vision: enabled,
-            },
-          }),
-        );
-      }
-      setCapabilitySaveState("saved");
-      setNotice("视觉输入设置已保存。" );
-    } catch (error) {
-      if (selectedId === draft.id) setDraft(previous);
-      setCapabilitySaveState("error");
-      setNotice(error instanceof Error ? error.message : "视觉输入设置保存失败，请重试。" );
-    } finally {
-      draftSyncLockRef.current = null;
-    }
-  };
-
-  const roles = [
-    ["planner", "剧情规划"],
-    ["drafter", "正文写作"],
-    ["extractor", "事实提取"],
-    ["auditor", "连续性审查"],
-    ["style_auditor", "风格审查"],
-    ["reviser", "定向修订"],
-    ["summarizer", "故事摘要"],
-    ["assistant", "Agent 设定"],
-  ] as const;
-  return (
-    <div className="settings-page">
-      <div className="settings-top"><button className="back-to-library" onClick={onBack}><ChevronLeft size={15} /> 返回工作台</button><span className="settings-version">模型连接与生成设置</span></div>
-      <div className="settings-layout">
-        <section className="settings-content">
-           <div className="settings-heading"><div><p className="eyebrow">连接模型</p><h1>模型与生成</h1><p>每个连接只属于当前账号。密钥会放在系统凭据库里，不会写入小说、任务快照或项目导出。</p><p className="settings-default-guide"><strong>账户默认</strong> 用于未特别指定的生成任务；生成时仍可以临时切换连接。</p></div><span className="settings-provider-status"><span className="status-dot green" /> {defaultProviderId ? "账户默认已设置" : "尚未设置账户默认"}</span></div>
-          <div className="provider-settings-grid">
-             <div className="settings-card provider-list-card"><div className="settings-card-head"><div><h2>我的连接</h2><p>{providers.length ? `${providers.length} 个私有配置` : "尚未添加连接"}</p></div><button className="button button-secondary button-small" onClick={beginNew}><PlusCircle size={14} /> 新增</button></div>{providers.length ? <div className="provider-list">{providers.map((item) => { const isAccountDefault = defaultProviderId ? item.id === defaultProviderId : Boolean(item.is_default); const vision = Boolean(item.capabilities?.vision); return <div className="provider-list-row" key={item.id}><button className={`provider-list-item ${item.id === selectedId && !isNew ? "is-selected" : ""}`} onClick={() => { setIsNew(false); setSelectedId(item.id || ""); setNotice(""); setCapabilitySaveState("idle"); }}><span className="provider-list-icon"><ServerCog size={15} /></span><span><strong>{item.name}</strong><small>{item.protocol === "anthropic_messages" ? "Anthropic" : item.protocol === "responses" ? "Responses" : "Chat Completions"} · {vision ? "支持视觉" : "仅文本"}</small></span>{isAccountDefault && <em>账户默认</em>}<ChevronRight size={14} /></button>{item.id && <button className={`provider-default-action ${isAccountDefault ? "is-default" : ""}`} onClick={() => void setAccountDefault(item.id || "")} disabled={busy || isAccountDefault}>{isAccountDefault ? <><CheckCircle2 size={13} /> 当前账户默认</> : <><CheckCircle2 size={13} /> 设为账户默认</>}</button>}</div>; })}</div> : <div className="provider-empty"><div className="provider-empty-seal"><ServerCog size={20} /></div><strong>尚未添加连接</strong><p>先添加你自己的连接，章回不会自动创建内置配置或共享密钥。</p><button className="button button-primary" onClick={beginNew}><Plus size={14} /> 添加第一个连接</button></div>}</div>
-            {draft ? <div className="settings-card provider-editor-card"><div className="settings-card-head"><div><p className="eyebrow">{isNew ? "新增连接" : "编辑连接"}</p><h2>{isNew ? "新增连接" : draft.name || "编辑连接"}</h2><p>填写连接地址、默认模型和密钥；高级参数可以按需展开。</p></div>{!isNew && draft.id === defaultProviderId && <span className="connection-state"><span className="status-dot green" /> 账户默认使用中</span>}</div><div className="connection-section"><div className="connection-section-title"><strong>连接模型</strong>{isNew ? <button className="text-button" type="button" onClick={() => setDraft({ ...draft, name: "SenseNova", protocol: "chat_completions", base_url: "https://token.sensenova.cn/v1", default_model: "sensenova-6.9-flash", api_key: "" })}>填入 SenseNova 配置</button> : <span>生成、摘要和 Agent 共用此连接</span>}</div><div className="form-grid"><label className="field"><span>显示名称</span><input value={draft.name} onChange={(event) => update("name", event.target.value)} placeholder="例如：我的 Claude" /></label><label className="field"><span>协议</span><select value={draft.protocol || "chat_completions"} onChange={(event) => switchProtocol(event.target.value as ProviderProfile["protocol"])}><option value="chat_completions">OpenAI Chat Completions</option><option value="responses">OpenAI Responses</option><option value="anthropic_messages">Anthropic Messages</option></select></label><label className="field field-wide"><span>Base URL</span><input value={draft.base_url} onChange={(event) => update("base_url", event.target.value)} placeholder={draft.protocol === "anthropic_messages" ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1"} /></label><label className="field"><span>默认模型</span><input value={draft.default_model || ""} onChange={(event) => update("default_model", event.target.value)} placeholder={draft.protocol === "anthropic_messages" ? "claude-sonnet-4-5" : "local-storyteller"} /></label><label className="field field-wide"><span>API Key <small>{draft.api_key_set ? "已有密钥；留空即保留" : "只在需要时填写"}</small></span><input type="password" autoComplete="new-password" value={draft.api_key || ""} onChange={(event) => update("api_key", event.target.value)} placeholder={draft.api_key_set ? "••••••••（已安全保存）" : "粘贴你的 API Key"} /></label></div></div><div className="advanced-parameters"><button type="button" className="advanced-toggle" onClick={() => setAdvancedOpen((open) => !open)} aria-expanded={advancedOpen}><span><ChevronDown size={14} /> 高级参数</span><small>{advancedOpen ? "收起" : "按需展开"}</small></button>{advancedOpen && <div className="form-grid advanced-parameters-grid"><PresetNumberField key={`${isNew ? "new" : draft.id || selectedId}-context-length`} label="上下文长度" value={draft.context_length ?? 32768} options={CONTEXT_LENGTH_PRESETS} min={1024} onChange={(value) => update("context_length", value)} /><PresetNumberField key={`${isNew ? "new" : draft.id || selectedId}-max-output`} label="最大输出 tokens" value={draft.max_output_tokens ?? 4096} options={MAX_OUTPUT_TOKENS_PRESETS} min={256} onChange={(value) => update("max_output_tokens", value)} /><label className="field"><span>请求超时（毫秒）</span><input type="number" min="1000" value={draft.timeout_ms || 60000} onChange={(event) => update("timeout_ms", Number(event.target.value))} /></label>{draft.protocol === "anthropic_messages" && <label className="field"><span>Anthropic API 版本</span><input value={draft.api_version || "2023-06-01"} onChange={(event) => update("api_version", event.target.value)} placeholder="2023-06-01" /></label>}{draft.protocol === "anthropic_messages" && <label className="field field-wide"><span>Anthropic Workspace ID <small>可选</small></span><input value={draft.anthropic_workspace_id || ""} onChange={(event) => update("anthropic_workspace_id", event.target.value)} placeholder="workspace_…" /></label>}</div>}</div><div className="form-actions"><button className="button button-secondary" onClick={test} disabled={busy || testState === "testing"}><RefreshCw size={14} className={testState === "testing" ? "spin" : ""} /> {testState === "testing" ? "测试中…" : "测试连接"}</button><button className="button button-primary" onClick={save} disabled={busy}><Save size={14} /> {busy ? "保存中…" : "保存连接"}</button>{!isNew && draft.id && <button className="button button-quiet-danger" onClick={remove} disabled={busy}><Trash2 size={14} /> 删除</button>}</div>{notice && <p className={`settings-notice ${testState === "error" || capabilitySaveState === "error" ? "is-error" : ""}`} role="status">{notice}</p>}{!isNew && <div className="provider-editor-footer"><button className="text-button" onClick={() => void setAccountDefault(draft.id || "")} disabled={busy || draft.id === defaultProviderId}><CheckCircle2 size={14} /> {draft.id === defaultProviderId ? "当前账户默认连接" : "设为账户默认"}</button>{draft.api_key_set && <button className="text-button text-danger" onClick={clearKey} disabled={busy}><Trash2 size={14} /> 删除已保存密钥</button>}</div>}</div> : <div className="settings-card provider-editor-empty"><p className="eyebrow">选择连接</p><h2>选择一个连接开始</h2><p>左侧列表显示本账号的连接配置。没有默认连接时，生成按钮会引导你完成设置。</p><button className="button button-secondary" onClick={beginNew}><Plus size={14} /> 新增连接</button></div>}
-          </div>
-          {draft && <details className="settings-card advanced-role-card"><summary className="advanced-role-summary"><div><h2>角色模型映射</h2><p>按工作指定模型；留空时沿用连接的默认模型。</p></div><ChevronDown size={16} /></summary><div className="role-grid">{roles.map(([key, label]) => <label className="role-field" key={key}><span>{label}</span><input value={draft.model_roles?.[key] || ""} placeholder={draft.default_model || "沿用默认模型"} onChange={(event) => setDraft({ ...draft, model_roles: { ...(draft.model_roles || {}), [key]: event.target.value } })} /></label>)}</div></details>}
-          {draft && <ProviderCapabilityCard draft={draft} onChange={(enabled) => void saveCapability(enabled)} saveState={capabilitySaveState} disabled={busy} />}
-          <div className="settings-card memory-preference-card"><div className="backup-icon"><Sparkles size={18} /></div><div><h2>故事记忆自动整理</h2><p>完成或导入章节后，自动生成章节摘要、人物关系和剧情线。关闭后仍可按需手动分析。</p></div><label className="toggle-control"><input type="checkbox" aria-label="故事记忆自动整理" checked={autoSummaryEnabled} onChange={(event) => onChangeAutoSummary(event.target.checked)} /><span className="toggle-track" aria-hidden="true"><span /></span><strong>{autoSummaryEnabled ? "已开启" : "已关闭"}</strong></label></div>
-          <div className="settings-card backup-card"><div className="backup-icon"><FileArchive size={18} /></div><div><h2>完整备份</h2><p>导出正文、故事资料、修改历史和原始导入文件；密钥永远不会包含在内。</p></div><button className="button button-secondary" onClick={onExport}><Download size={14} /> 导出项目 ZIP</button></div>
-        </section>
-      </div>
-    </div>
-  );
-}
-
 function NewProjectModal({
   form,
   setForm,
@@ -4989,73 +4661,74 @@ function ReviewSources({ sources }: { sources: SourceRef[] }) {
   );
 }
 
+type PaletteCommand = {
+  label: string;
+  hint: string;
+  keywords: string;
+  icon: LucideIcon;
+  run: () => void;
+};
+
 function CommandPalette({
+  commands,
+  projectTitle,
   onClose,
-  onAction,
 }: {
+  commands: PaletteCommand[];
+  projectTitle?: string;
   onClose: () => void;
-  onAction: (action: () => void) => void;
 }) {
+  const dialogRef = useDialogFocus<HTMLDivElement>();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const activeRef = useRef<HTMLButtonElement>(null);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
-  const dialogRef = useDialogFocus<HTMLDivElement>();
-  const actions = [
-    {
-      label: "生成下一章",
-      hint: "从冻结正典开始新的生成任务",
-      icon: WandSparkles,
-      action: () => window.dispatchEvent(new CustomEvent("command-generate")),
-    },
-    {
-      label: "打开审核包",
-      hint: "检查冲突与正典变化",
-      icon: ShieldCheck,
-      action: () => window.dispatchEvent(new CustomEvent("command-review")),
-    },
-    {
-      label: "保存当前草稿",
-      hint: "写入当前章节修订",
-      icon: Save,
-      action: () => window.dispatchEvent(new CustomEvent("command-save")),
-    },
-    {
-      label: "导入旧稿",
-      hint: "选择 TXT / Markdown 文件",
-      icon: Upload,
-      action: () => window.dispatchEvent(new CustomEvent("command-import")),
-    },
-    {
-      label: "打开设置",
-      hint: "Provider、快捷键与备份",
-      icon: Settings,
-      action: () => window.dispatchEvent(new CustomEvent("command-settings")),
-    },
-  ];
-  const visible = actions.filter((item) =>
-    `${item.label}${item.hint}`.includes(query),
-  );
-  useEffect(() => setActiveIndex(0), [query]);
-  const handleCommandKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "ArrowDown") {
+  const term = query.trim().toLowerCase();
+  const matches = (text: string) => text.toLowerCase().includes(term);
+  const visible = commands
+    .filter(({ label, hint, keywords }) => matches(label) || matches(keywords) || matches(hint))
+    .sort((a, b) => Number(matches(b.label)) - Number(matches(a.label)));
+  const active = visible[activeIndex];
+
+  useEffect(() => {
+    activeRef.current?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex, query]);
+
+  const updateQuery = (value: string) => {
+    setQuery(value);
+    setActiveIndex(0);
+  };
+  const clearQuery = () => {
+    updateQuery("");
+    inputRef.current?.focus();
+  };
+  const execute = (command: PaletteCommand) => {
+    onClose();
+    command.run();
+  };
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing) {
+      event.stopPropagation();
+      return;
+    }
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      onClose();
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      setActiveIndex((index) => (visible.length ? (index + 1) % visible.length : 0));
-    } else if (event.key === "ArrowUp") {
+      if (!visible.length) return;
+      inputRef.current?.focus();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      setActiveIndex((index) => (index + step + visible.length) % visible.length);
+    } else if (event.key === "Enter" && event.target === inputRef.current && active) {
       event.preventDefault();
-      setActiveIndex((index) =>
-        visible.length ? (index - 1 + visible.length) % visible.length : 0,
-      );
-    } else if (event.key === "Enter" && visible[activeIndex]) {
-      event.preventDefault();
-      onAction(visible[activeIndex].action);
+      execute(active);
     }
   };
+
   return (
     <div className="command-layer">
-      <button
-        className="command-scrim"
-        onClick={onClose}
-        aria-label="关闭命令栏"
-      />
+      <div className="command-scrim" onClick={onClose} aria-hidden="true" />
       <div
         className="command-palette"
         ref={dialogRef}
@@ -5063,53 +4736,77 @@ function CommandPalette({
         aria-modal="true"
         aria-label="快捷命令"
         tabIndex={-1}
+        onKeyDown={handleKeyDown}
       >
         <div className="command-input">
-          <Search size={17} />
+          <Search size={20} aria-hidden="true" />
           <input
+            ref={inputRef}
             autoFocus
+            aria-label="搜索命令"
+            autoComplete="off"
+            spellCheck={false}
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={handleCommandKeyDown}
-            placeholder="输入命令或动作…"
+            onChange={(event) => updateQuery(event.target.value)}
+            placeholder="搜索命令…"
           />
-          <kbd>ESC</kbd>
+          {query && (
+            <button type="button" className="command-clear" aria-label="清空搜索" onClick={clearQuery}>
+              <X size={15} />
+            </button>
+          )}
+          <button type="button" className="command-close" onClick={onClose} aria-label="关闭命令栏">
+            <kbd>Esc</kbd>
+            <span>取消</span>
+          </button>
         </div>
         <div className="command-list">
-          {visible.map(({ label, hint, icon: Icon, action }, index) => (
-            <button
-              className={index === activeIndex ? "is-active" : ""}
-              key={label}
-              onClick={() => onAction(action)}
-              onMouseEnter={() => setActiveIndex(index)}
-            >
-              <span className="command-number">{index + 1}</span>
-              <span className="command-icon">
-                <Icon size={15} />
-              </span>
-              <span>
-                <strong>{label}</strong>
-                <small>{hint}</small>
-              </span>
-              <ArrowRight size={14} />
-            </button>
-          ))}
-          {visible.length === 0 && (
+          {visible.map((item, index) => {
+            const Icon = item.icon;
+            const selected = index === activeIndex;
+            return (
+              <button
+                type="button"
+                key={item.label}
+                ref={selected ? activeRef : null}
+                aria-current={selected ? "true" : undefined}
+                onClick={() => execute(item)}
+                onFocus={() => setActiveIndex(index)}
+                onPointerMove={(event) => {
+                  if (!selected && event.pointerType === "mouse") setActiveIndex(index);
+                }}
+              >
+                <span className="command-icon"><Icon size={18} strokeWidth={1.8} /></span>
+                <span className="command-copy">
+                  <strong>{item.label}</strong>
+                  <small title={item.hint}>{item.hint}</small>
+                </span>
+                {selected && <ArrowRight className="command-arrow" size={16} />}
+              </button>
+            );
+          })}
+          {!visible.length && (
             <div className="command-empty">
-              <Search size={16} /> 没有匹配的动作
+              <SearchX size={25} strokeWidth={1.6} />
+              <strong>没有匹配的命令</strong>
+              <button type="button" onClick={clearQuery}>查看全部命令</button>
             </div>
           )}
         </div>
+        <div className="visually-hidden" role="status">
+          {active ? [active.label, activeIndex + 1, "/", visible.length].join(" ") : "搜索结果为空"}
+        </div>
         <div className="command-footer">
-          <span>
-            <kbd>↑↓</kbd> 选择
+          <span className="command-context">
+            {projectTitle ? <BookOpen size={14} /> : <Library size={14} />}
+            <span title={projectTitle}>{projectTitle || "项目库"}</span>
           </span>
-          <span>
-            <kbd>↵</kbd> 执行
-          </span>
-          <span>
-            <kbd>ESC</kbd> 关闭
-          </span>
+          {active && (
+            <div className="command-keys" aria-hidden="true">
+              <kbd><ArrowUp size={12} /></kbd><kbd><ArrowDown size={12} /></kbd>选择
+              <kbd><CornerDownLeft size={13} /></kbd>执行
+            </div>
+          )}
         </div>
       </div>
     </div>

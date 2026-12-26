@@ -47,6 +47,7 @@ from .routers.projects import router as projects_router
 from .routers.providers import router as providers_router
 from .routers.reviews import router as reviews_router
 from .routers.story_graph import router as story_graph_router
+from .routers.writing import router as writing_router
 from .security import new_secret, set_csrf_cookie
 from .services.tasks import DurableTaskRunner
 
@@ -162,6 +163,7 @@ app.include_router(characters_router)
 app.include_router(imports_router)
 app.include_router(media_router)
 app.include_router(memory_router)
+app.include_router(writing_router)
 app.include_router(notebook_router)
 app.include_router(preferences_router)
 app.include_router(providers_router)

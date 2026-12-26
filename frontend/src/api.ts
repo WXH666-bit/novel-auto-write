@@ -642,13 +642,14 @@ export async function getStoryMap(projectId: string): Promise<StoryMap> {
 
 export async function analyzeProjectMemory(
   projectId: string,
-  input: { scope?: "project" | "chapter"; chapter_id?: string } = {},
+  input: { scope?: "project" | "chapter"; chapter_id?: string; include_legacy?: boolean } = {},
 ): Promise<MemoryRun> {
   return normalizeMemoryRun(
     await apiRequest<unknown>(`/projects/${projectId}/memory/analyze`, {
       method: "POST",
       body: JSON.stringify({
         scope: input.scope || "project",
+        ...(input.include_legacy ? { include_legacy: true } : {}),
         ...(input.chapter_id ? { chapter_id: input.chapter_id } : {}),
       }),
     }),

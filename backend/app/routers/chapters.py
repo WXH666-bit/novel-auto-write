@@ -650,6 +650,17 @@ def confirm_chapter(
             ReviewBundle.status.in_(("accepted", "force_accepted")),
         )
     )
+    if (
+        current_revision is not None and current_revision.is_generated
+        and current_revision.source_type == "agent_serial"
+        and accepted_bundle is None and unresolved_bundle is None
+    ):
+        from ..services.serial import WritingConflict, confirm_detached_draft
+
+        try:
+            accepted_bundle = confirm_detached_draft(db, project, current_revision)
+        except WritingConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
     if unresolved_bundle is not None or (
         current_revision is not None and current_revision.is_generated and accepted_bundle is None
     ):

@@ -782,8 +782,12 @@ test.describe("双栏协作台核心流程", () => {
 
     const vision = page.getByRole("checkbox", { name: "支持视觉输入" });
     await expect(vision).toBeChecked();
+    await page.getByLabel("显示名称").fill("未保存的名字");
+    await page.getByLabel("API Key").fill("unsaved-test-key");
     await vision.uncheck();
     await expect(page.getByText("视觉输入设置已保存。", { exact: true })).toBeVisible();
+    await expect(page.getByLabel("显示名称")).toHaveValue("未保存的名字");
+    await expect(page.getByLabel("API Key")).toHaveValue("unsaved-test-key");
     await expect.poll(
       () => mock.requests.filter(
         (request) => request.method === "PATCH" && request.path === "/providers/provider-1",
@@ -792,7 +796,7 @@ test.describe("双栏协作台核心流程", () => {
     const saveRequest = mock.requests.find(
       (request) => request.method === "PATCH" && request.path === "/providers/provider-1",
     );
-    expect(saveRequest?.body).toMatchObject({
+    expect(saveRequest?.body).toEqual({
       capabilities: { vision: false, tools: true },
     });
 

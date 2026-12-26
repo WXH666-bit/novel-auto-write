@@ -513,7 +513,18 @@ export default function StoryGraphView({
           version: edge.version,
         },
     }));
-    setNodes(nextNodes);
+    // React Flow discards handle bounds when a replacement node has no
+    // measurement. A streamed edge alone won't trigger a new ResizeObserver
+    // notification for its unchanged endpoints.
+    setNodes((previous) => {
+      const byId = new Map(previous.map((node) => [node.id, node]));
+      return nextNodes.map((node) => {
+        const old = byId.get(node.id);
+        return old?.type === node.type && old?.measured
+          ? { ...node, measured: old.measured }
+          : node;
+      });
+    });
     // Keep edges mounted through every streamed patch. React Flow updates the
     // handle coordinates after node measurement; removing or hiding the edge
     // here causes visible flashes and can starve during rapid patch bursts.

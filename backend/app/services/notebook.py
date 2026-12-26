@@ -93,7 +93,7 @@ def writing_notes(project: Any, chapter: Any | None) -> str:
         if kind == "scene" and (not number or start != number):
             continue
         who = row.get("subject", "")
-        if kind == "knows" and pov and who != pov:
+        if pov and (kind == "reader" or (kind == "knows" and who != pov)):
             continue
         other = row.get("other", "")
         key = (kind, who, other, row["title"]) if kind == "relation" else row["id"]

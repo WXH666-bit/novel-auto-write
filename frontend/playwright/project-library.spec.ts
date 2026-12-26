@@ -153,6 +153,19 @@ test("设置页返回按钮回到进入设置前的页面", async ({ page }) => 
   ).toBeVisible();
 });
 
+test("书架页脚在手机上可打开账号与安全并返回书架", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 720 });
+  await mockStoryApi(page);
+  await page.goto("/");
+  const security = page.getByRole("button", { name: "账号与安全", exact: true });
+  await security.scrollIntoViewIfNeeded();
+  await expect(security).toBeInViewport({ ratio: 0.99 });
+  await security.click();
+  await expect(page.getByRole("heading", { name: "账号与安全" })).toBeVisible();
+  await page.getByRole("button", { name: "返回工作台" }).click();
+  await expect(page.getByRole("heading", { name: "我的小说" })).toBeVisible();
+});
+
 test("快捷命令栏的五个动作都有明确结果", async ({ page }) => {
   const mock = await mockStoryApi(page, {
     initialProjects: [storyProjectFixture],
@@ -195,6 +208,115 @@ test("快捷命令栏的五个动作都有明确结果", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "我的小说" })).toBeVisible();
 });
 
+test("命令栏支持键盘循环、搜索清空和中文输入法选词", async ({ page }) => {
+  await mockStoryApi(page, { initialProjects: [storyProjectFixture] });
+  await page.goto("/");
+  const trigger = page.getByRole("button", { name: "打开命令栏" });
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "快捷命令" });
+  const search = dialog.getByRole("textbox", { name: "搜索命令" });
+  const selected = dialog.locator("button[aria-current]");
+  await expect(search).toBeFocused();
+  await expect(dialog).toContainText("雾中灯塔");
+  await search.press("ArrowUp");
+  await expect(selected).toContainText("打开设置");
+  await search.press("ArrowDown");
+  await expect(selected).toContainText("生成下一章");
+  await search.fill("  markDown  ");
+  await expect(selected).toContainText("导入旧稿");
+  await dialog.getByRole("button", { name: "清空搜索" }).click();
+  await expect(search).toBeFocused();
+  await search.fill("找不到这个命令");
+  await search.press("Enter");
+  await expect(dialog.getByText("没有匹配的命令")).toBeVisible();
+  await dialog.getByRole("button", { name: "查看全部命令" }).click();
+  await expect(search).toHaveValue("");
+  await search.press("Escape");
+  await expect(trigger).toBeFocused();
+
+  await page.keyboard.press("Control+k");
+  await search.fill("设置");
+  await expect(selected).toContainText("打开设置");
+  await search.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  await expect(dialog).toBeVisible();
+  await search.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("heading", { name: "模型与生成" })).toBeVisible();
+});
+
+test("空书架命令栏在小屏提供有效入口，构思直接选中 Agent 模式", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await mockStoryApi(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "打开命令栏" }).click();
+  const dialog = page.getByRole("dialog", { name: "快捷命令" });
+  await expect(dialog).toBeInViewport({ ratio: 0.99 });
+  await expect(dialog.getByRole("button", { name: /保存当前草稿|打开审核包/ })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: /新建小说/ })).toBeVisible();
+  await dialog.getByRole("button", { name: /和 Agent 一起构思/ }).click();
+  const wizard = page.getByRole("dialog", { name: "新建小说" });
+  await expect(wizard.getByRole("radio", { name: /和 Agent 一起搭建/ })).toBeChecked();
+});
+
+test("命令栏在紧凑视口中跟随键盘选项滚动，关闭时保留专注模式", async ({ page }) => {
+  await mockStoryApi(page, { initialProjects: [storyProjectFixture] });
+  await page.goto("/");
+  await page.getByRole("button", { name: "打开雾中灯塔" }).click();
+  const editor = page.getByRole("textbox", { name: "第一章 · 灯塔亮起正文" });
+  await editor.focus();
+  await page.keyboard.press("F9");
+  await expect(page.locator(".z-desk")).toHaveClass(/in-focus/);
+  await page.setViewportSize({ width: 850, height: 242 });
+  await page.keyboard.press("Control+k");
+  const dialog = page.getByRole("dialog", { name: "快捷命令" });
+  await dialog.getByLabel("搜索命令").press("ArrowUp");
+  await expect(dialog.getByRole("button", { name: /打开设置/ })).toBeInViewport({ ratio: 0.98 });
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".z-desk")).toHaveClass(/in-focus/);
+  await expect(editor).toBeFocused();
+});
+
+test("空账号直接配置模型，手机上切换偏好保留草稿和角色映射", async ({ page }) => {
+  const mock = await mockStoryApi(page);
+  await page.route("**/api/providers", (route) => route.fulfill({ json: [] }), { times: 1 });
+  await page.setViewportSize({ width: 360, height: 760 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "工作室设置" }).click();
+  await expect(page.getByRole("heading", { name: "新增连接" })).toBeVisible();
+  await expect(page.getByRole("complementary", { name: "我的连接" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "保存连接" }).click();
+  await expect(page.getByRole("alert")).toContainText("默认模型");
+  await page.getByRole("button", { name: "填入 SenseNova 配置" }).click();
+  await expect(page.getByLabel("Base URL")).toHaveValue("https://token.sensenova.cn/v1");
+  await expect(page.getByLabel("默认模型")).toHaveValue("sensenova-6.9-flash");
+  await page.getByLabel("API Key").fill("mock-secret");
+  await page.getByRole("checkbox", { name: "支持视觉输入" }).check();
+  await page.getByRole("button", { name: /角色模型映射/ }).click();
+  await page.getByLabel("剧情规划").fill("planner-model");
+
+  await page.getByRole("button", { name: "偏好与备份" }).click();
+  await expect(page.getByRole("button", { name: "导出项目 ZIP" })).toBeDisabled();
+  await expect(page.getByLabel("显示名称")).toBeHidden();
+  await page.getByRole("button", { name: "模型连接" }).click();
+  await expect(page.getByLabel("显示名称")).toHaveValue("SenseNova");
+  await expect(page.getByLabel("API Key")).toHaveValue("mock-secret");
+  await expect(page.getByLabel("剧情规划")).toHaveValue("planner-model");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(mock.requests.some((r) => r.path.startsWith("/providers") && r.method !== "GET")).toBe(false);
+
+  await page.getByRole("button", { name: "保存连接" }).click();
+  await expect(page.getByText("连接已保存。", { exact: true })).toBeVisible();
+  expect(mock.requests.find((r) => r.method === "POST" && r.path === "/providers")?.body).toMatchObject({
+    capabilities: { vision: true },
+    model_roles: { planner: "planner-model" },
+  });
+  await expect(page.getByLabel("API Key")).toHaveValue("");
+  await page.getByLabel("选择连接").selectOption("provider-2");
+  await expect(page.getByLabel("显示名称")).toHaveValue("章节精修");
+});
+
 test("模型设置中的新增、测试、保存、默认项、密钥和偏好按钮可用", async ({ page }) => {
   const mock = await mockStoryApi(page, {
     initialProjects: [storyProjectFixture],
@@ -212,12 +334,12 @@ test("模型设置中的新增、测试、保存、默认项、密钥和偏好�
   await page.getByRole("button", { name: "测试连接" }).click();
   await expect(page.getByText(/连接成功 ·/)).toBeVisible();
   await page.getByRole("button", { name: "保存连接" }).click();
-  await expect(page.getByText("连接已保存。是否设为账户默认项由你决定。", { exact: true })).toBeVisible();
+  await expect(page.getByText("连接已保存。", { exact: true })).toBeVisible();
 
-  const memoryToggle = page.locator(
-    '.memory-preference-card input[type="checkbox"]',
-  );
-  await page.locator(".memory-preference-card .toggle-track").click();
+  await page.getByRole("button", { name: "偏好与备份" }).click();
+  const memoryToggle = page.getByRole("checkbox", { name: "故事记忆自动整理" });
+  await expect(memoryToggle).toBeChecked();
+  await memoryToggle.click();
   await expect(memoryToggle).not.toBeChecked();
   await expect.poll(() =>
     mock.requests.some(
@@ -239,6 +361,7 @@ test("模型设置中的新增、测试、保存、默认项、密钥和偏好�
     ),
   ).toBe(true);
 
+  await page.getByRole("button", { name: "模型连接" }).click();
   await page.getByRole("button", { name: "新增", exact: true }).click();
   await page.getByLabel("显示名称").fill("备用模型");
   await page.getByLabel("默认模型").fill("mock-writer");
@@ -252,10 +375,7 @@ test("模型设置中的新增、测试、保存、默认项、密钥和偏好�
     ),
   ).toBe(true);
 
-  await page
-    .locator(".provider-editor-footer")
-    .getByRole("button", { name: "设为账户默认" })
-    .click();
+  await page.getByRole("button", { name: "设为账户默认" }).click();
   await expect.poll(() =>
     mock.requests.some(
       (request) =>

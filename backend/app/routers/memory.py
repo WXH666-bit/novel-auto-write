@@ -35,6 +35,7 @@ router = APIRouter(prefix="/api", tags=["memory"])
 class MemoryAnalyzePayload(BaseModel):
     scope: Literal["project", "chapter"] = "project"
     chapter_id: str | None = None
+    include_legacy: bool = False
 
 
 def _run_background(run_id: str) -> None:
@@ -123,6 +124,7 @@ def analyze_project_memory(
             project,
             chapter=chapter,
             scope=payload.scope,
+            include_legacy=payload.include_legacy and payload.scope == "project",
             actor_user_id=current_user.id,
         )
     except ValueError as exc:

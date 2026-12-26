@@ -746,6 +746,7 @@ export function References({
 }
 
 export function Tasks({
+  serial,
   d,
   job,
   memory,
@@ -753,6 +754,7 @@ export function Tasks({
   retry,
 }: {
   d: Desk;
+  serial?: ReactNode;
   job: GenerationJob | null;
   memory: MemoryRun | null;
   review: () => void;
@@ -769,6 +771,7 @@ export function Tasks({
         <h3>任务与审核</h3>
         <button onClick={() => void q.refetch()}>刷新</button>
       </div>
+      {serial}
       {job && (
         <section className="margin-note">
           <h4>正文生成</h4>

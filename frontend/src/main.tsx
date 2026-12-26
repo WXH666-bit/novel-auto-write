@@ -5,6 +5,8 @@ import App from './App'
 import './styles.css'
 import './studio.css'
 import './desk.css'
+import './settings.css'
+import './writing.css'
 
 const queryClient = new QueryClient({
   defaultOptions: {
